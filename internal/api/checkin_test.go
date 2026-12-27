@@ -5,6 +5,7 @@ import (
 	"fmt"
 	"net/http"
 	"net/http/httptest"
+	"strconv"
 	"strings"
 	"testing"
 	"time"
@@ -60,7 +61,7 @@ func TestDailyCheckInResponse(t *testing.T) {
 			if err != nil {
 				t.Fatal(err)
 			}
-			result, err := NewCheckInAPI(c, "test-user").DailyCheckIn(context.Background(), "test-daily")
+			result, err := NewCheckInAPI(c, "test-user", time.UTC).DailyCheckIn(context.Background(), "test-daily")
 			if tc.wantErr != "" {
 				if err == nil || !strings.Contains(err.Error(), tc.wantErr) {
 					t.Fatalf("err = %v, want %q", err, tc.wantErr)
@@ -71,6 +72,36 @@ func TestDailyCheckInResponse(t *testing.T) {
 				t.Fatalf("result = %+v, err = %v, want success with msg %q", result, err, tc.wantMsg)
 			}
 		})
+	}
+}
+
+func TestGetDailyListUsesYearOfConfiguredLocation(t *testing.T) {
+	// 真实时区的年份只在元旦前后不同，用偏移一年多的时区让差异随时可见
+	const offset = 400 * 24 * time.Hour
+	location := time.FixedZone("ahead", int(offset/time.Second))
+
+	var gotYear string
+	srv := httptest.NewServer(http.HandlerFunc(func(w http.ResponseWriter, r *http.Request) {
+		if r.URL.Path != PathDailyList {
+			t.Errorf("收到非预期请求 %s %s", r.Method, r.URL.Path)
+		}
+		gotYear = r.PostFormValue("data")
+		ts, _, _ := strings.Cut(r.Header.Get("tokenparam"), ",")
+		data := encryptECB(t, []byte(`{"list":[]}`), []byte(crypto.MD5Hex(ts+crypto.AppDataSecret)))
+		w.Header().Set("Content-Type", "application/json")
+		_, _ = fmt.Fprintf(w, `{"code":200,"data":%q}`, data)
+	}))
+	defer srv.Close()
+
+	c, err := client.NewEphemeral(t.Context(), srv.URL, time.Second)
+	if err != nil {
+		t.Fatal(err)
+	}
+	if _, err := NewCheckInAPI(c, "test-user", location).GetDailyList(t.Context()); err != nil {
+		t.Fatal(err)
+	}
+	if want := strconv.Itoa(time.Now().Add(offset).UTC().Year()); gotYear != want {
+		t.Fatalf("year = %q, want %q", gotYear, want)
 	}
 }
 

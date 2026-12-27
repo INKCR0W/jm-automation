@@ -12,14 +12,17 @@ import (
 )
 
 type CheckInAPI struct {
-	client *client.Client
-	userID string
+	client   *client.Client
+	userID   string
+	location *time.Location
 }
 
-func NewCheckInAPI(c *client.Client, userID string) *CheckInAPI {
+// NewCheckInAPI 的 location 决定签到年份，应与定时任务的时区一致
+func NewCheckInAPI(c *client.Client, userID string, location *time.Location) *CheckInAPI {
 	return &CheckInAPI{
-		client: c,
-		userID: userID,
+		client:   c,
+		userID:   userID,
+		location: location,
 	}
 }
 
@@ -29,13 +32,14 @@ func (a *CheckInAPI) GetDailyList(ctx context.Context) (*DailyListData, error) {
 		return nil, fmt.Errorf("用户ID为空，无法执行签到操作")
 	}
 
-	ts := time.Now().UnixMilli()
+	now := time.Now().In(a.location)
+	ts := now.UnixMilli()
 
 	formData := map[string]string{
-		"data": fmt.Sprintf("%d", time.Now().Year()),
+		"data": fmt.Sprintf("%d", now.Year()),
 	}
 
-	logger.Info("获取每日任务列表", "year", time.Now().Year())
+	logger.Info("获取每日任务列表", "year", now.Year())
 
 	resp, err := a.client.PostFormWithToken(ctx, PathDailyList, formData, ts, AppVersion)
 	if err != nil {

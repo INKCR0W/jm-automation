@@ -19,6 +19,7 @@ import (
 type Scheduler struct {
 	lifetime        context.Context
 	cron            *cron.Cron
+	location        *time.Location
 	config          *config.Config
 	clientMap       map[string]*client.Client
 	baseURLs        []string
@@ -47,6 +48,7 @@ func New(ctx context.Context, cfg *config.Config) (*Scheduler, error) {
 	return &Scheduler{
 		lifetime:        ctx,
 		cron:            cronInstance,
+		location:        loc,
 		config:          cfg,
 		clientMap:       make(map[string]*client.Client),
 		baseURLs:        baseURLs,
@@ -199,7 +201,7 @@ func (s *Scheduler) RunOnce(ctx context.Context) error {
 				return
 			}
 
-			executor := task.NewExecutor(c)
+			executor := task.NewExecutor(c, s.location)
 			if err := executor.Execute(ctx, acc); err != nil {
 				logger.Error("账号任务执行失败", "username", acc.Username, "error", err)
 				errCh <- err

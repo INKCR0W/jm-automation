@@ -13,11 +13,12 @@ import (
 )
 
 type Executor struct {
-	client *client.Client
+	client   *client.Client
+	location *time.Location
 }
 
-func NewExecutor(c *client.Client) *Executor {
-	return &Executor{client: c}
+func NewExecutor(c *client.Client, location *time.Location) *Executor {
+	return &Executor{client: c, location: location}
 }
 
 func (e *Executor) Execute(ctx context.Context, account config.Account) error {
@@ -58,7 +59,7 @@ func (e *Executor) Execute(ctx context.Context, account config.Account) error {
 		return err
 	}
 
-	checkInAPI := api.NewCheckInAPI(e.client, authAPI.GetUserID())
+	checkInAPI := api.NewCheckInAPI(e.client, authAPI.GetUserID(), e.location)
 	if err := checkInAPI.PerformCheckIn(ctx); err != nil {
 		logger.Error("签到失败", "error", err)
 		return fmt.Errorf("签到失败: %w", err)
