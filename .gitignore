@@ -4,8 +4,9 @@
 *.dll
 *.so
 *.dylib
-jm-automation
-jm-automation-*
+/jm-automation
+/jm-automation-*
+/dist/
 
 # Test binary
 *.test
