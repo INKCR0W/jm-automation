@@ -148,6 +148,17 @@ func TestConfirmBaseURLCannotRestoreRemovedCandidate(t *testing.T) {
 	}
 }
 
+func TestHTMLWithBOMFallsBackToNextDomain(t *testing.T) {
+	primary := newFailoverTestServer(t, http.StatusOK, "\ufeff<html>blocked</html>")
+	backup := newFailoverTestServer(t, http.StatusOK, "backup")
+	c := newFailoverTestClient(t, primary.URL, backup.URL)
+
+	resp, err := c.Get(t.Context(), "/favorite", nil)
+	if err != nil || string(resp.Body) != "backup" {
+		t.Fatalf("response = %v, %v, want the backup response", resp, err)
+	}
+}
+
 func TestPostFormDoesNotReplayGatewayResponse(t *testing.T) {
 	primary := newFailoverTestServer(t, http.StatusServiceUnavailable, "unavailable")
 	backup := httptest.NewServer(http.HandlerFunc(func(w http.ResponseWriter, r *http.Request) {

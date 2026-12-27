@@ -283,6 +283,40 @@ func TestProbeSettingRejectsHTMLResponse(t *testing.T) {
 	}
 }
 
+func TestProbeSettingParsesResponse(t *testing.T) {
+	for _, tc := range []struct {
+		name      string
+		prefix    string
+		code      int
+		emptyData bool
+		wantErr   string
+	}{
+		{name: "带 BOM 的成功响应", prefix: "\ufeff", code: CodeSuccess},
+		{name: "业务错误码", code: 403, wantErr: "403"},
+		{name: "成功响应缺少数据", code: CodeSuccess, emptyData: true, wantErr: "缺少 data"},
+	} {
+		t.Run(tc.name, func(t *testing.T) {
+			srv := httptest.NewServer(http.HandlerFunc(func(w http.ResponseWriter, r *http.Request) {
+				key := crypto.MD5Hex(r.URL.Query().Get("t") + crypto.AppDataSecret)
+				payload := encryptECB(t, []byte(`{}`), []byte(key))
+				if tc.emptyData {
+					payload = ""
+				}
+				w.Header().Set("Content-Type", "application/json")
+				if _, err := fmt.Fprintf(w, `%s{"code":%d,"data":%q,"errorMsg":[]}`, tc.prefix, tc.code, payload); err != nil {
+					t.Errorf("write failed: %v", err)
+				}
+			}))
+			defer srv.Close()
+
+			err := probeSetting(t.Context(), srv.URL)
+			if tc.wantErr == "" && err != nil || tc.wantErr != "" && (err == nil || !strings.Contains(err.Error(), tc.wantErr)) {
+				t.Fatalf("probeSetting error = %v, want %q", err, tc.wantErr)
+			}
+		})
+	}
+}
+
 func TestResolutionDegraded(t *testing.T) {
 	tests := []struct {
 		name   string

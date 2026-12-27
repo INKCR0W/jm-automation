@@ -25,7 +25,7 @@ func TestDailyCheckInResponse(t *testing.T) {
 		{name: "缺少 data", status: http.StatusOK, body: `{"code":200}`},
 		{name: "data 为空字符串", status: http.StatusOK, body: `{"code":200,"data":""}`},
 		{name: "data 为 null", status: http.StatusOK, body: `{"code":200,"data":null}`},
-		{name: "HTTP 失败", status: http.StatusForbidden, body: `{"code":200,"data":""}`, wantErr: "status=403"},
+		{name: "HTTP 失败", status: http.StatusForbidden, body: `{"code":200,"data":"","errorMsg":"请先登录"}`, wantErr: `status=403, errorMsg="请先登录"`},
 		{name: "业务失败", status: http.StatusOK, body: `{"code":403,"data":"","errorMsg":"签到被拒绝"}`, wantErr: "签到被拒绝"},
 		{name: "加密数据损坏", status: http.StatusOK, body: `{"code":200,"data":"invalid!"}`, wantErr: "解密响应数据失败"},
 		{name: "非空响应", status: http.StatusOK, plaintext: `{"msg":"今天已经签到过了"}`, wantMsg: "今天已经签到过了"},

@@ -200,7 +200,7 @@ func TestDecryptResponseRejectsMalformedResponses(t *testing.T) {
 					"Content-Type": {"text/plain"},
 				},
 			},
-			wantErr: "解析加密响应失败",
+			wantErr: "解析加密响应失败 (status=200)",
 		},
 		{
 			name: "html response",
@@ -211,7 +211,7 @@ func TestDecryptResponseRejectsMalformedResponses(t *testing.T) {
 					"Content-Type": {"text/html"},
 				},
 			},
-			wantErr: "服务器返回 HTML",
+			wantErr: "服务器返回 HTML，可能是域名失效或请求特征被拦截 (status=200",
 		},
 		{
 			name: "api error response",
@@ -222,18 +222,58 @@ func TestDecryptResponseRejectsMalformedResponses(t *testing.T) {
 					"Content-Type": {"application/json"},
 				},
 			},
-			wantErr: "API 返回错误 (code=-1): bad token",
+			wantErr: `API 返回错误 (status=200, code=-1, errorMsg="bad token")`,
+		},
+		{
+			name: "api error with array data",
+			resp: &Response{
+				StatusCode: http.StatusUnauthorized,
+				Body:       []byte(`{"code":401,"data":[],"errorMsg":"无效的用户名和/或密码!"}`),
+			},
+			wantErr: `API 返回错误 (status=401, code=401, errorMsg="无效的用户名和/或密码!")`,
+		},
+		{
+			name: "api error without a text message",
+			resp: &Response{
+				StatusCode: http.StatusOK,
+				Body:       []byte(`{"code":403,"data":[],"errorMsg":[]}`),
+			},
+			wantErr: `API 返回错误 (status=200, code=403, errorMsg="")`,
+		},
+		{
+			name: "json without code",
+			resp: &Response{
+				StatusCode: http.StatusForbidden,
+				Body:       []byte(`{"message":"unavailable"}`),
+			},
+			wantErr: "响应里没有 code，可能不是 API 返回的 (status=403)",
+		},
+		{
+			name: "success with array data",
+			resp: &Response{
+				StatusCode: http.StatusInternalServerError,
+				Body:       []byte(`{"code":200,"data":[],"errorMsg":"维护中"}`),
+			},
+			wantErr: `解析加密响应的 data 失败 (status=500, errorMsg="维护中")`,
+		},
+		{
+			name: "success with empty data",
+			resp: &Response{
+				StatusCode: http.StatusOK,
+				Body:       []byte(`{"code":200,"data":"","errorMsg":"请先登录"}`),
+			},
+			wantErr: `加密响应缺少 data (status=200, errorMsg="请先登录")`,
 		},
 		{
 			name: "invalid base64 data",
 			resp: &Response{
 				StatusCode: http.StatusOK,
-				Body:       []byte(`{"code":200,"data":"%%%not-base64%%%"}`),
+				Body:       []byte(`{"code":200,"data":"%%%not-base64%%%","errorMsg":"维护中"}`),
 				Headers: http.Header{
 					"Content-Type": {"application/json"},
 				},
 			},
-			wantErr: "base64 decode failed",
+			wantErr: `解密响应数据失败 (status=200, errorMsg="维护中")`,
 		},
 		{
 			name: "ciphertext is not block aligned",

@@ -182,15 +182,8 @@ func probeSetting(ctx context.Context, baseURL string) error {
 		return fmt.Errorf("status=%d", resp.StatusCode)
 	}
 
-	var encResp EncryptedResponse
-	if err := json.Unmarshal(resp.Body, &encResp); err != nil {
-		return fmt.Errorf("响应不是预期的加密结构: %w", err)
-	}
-	if encResp.Data == "" {
-		return fmt.Errorf("响应缺少 data 字段 (code=%d)", encResp.Code)
-	}
-	if _, err := crypto.DecodeRespDataWithSeeds(encResp.Data, tsSec, crypto.AppDataSecret, crypto.AppTokenSecret2); err != nil {
-		return fmt.Errorf("解密探活响应失败: %w", err)
+	if _, err := probeClient.DecryptResponse(resp, tsSec); err != nil {
+		return fmt.Errorf("解析探活响应失败: %w", err)
 	}
 
 	return nil

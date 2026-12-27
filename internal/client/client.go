@@ -1,6 +1,7 @@
 package client
 
 import (
+	"bytes"
 	"context"
 	"encoding/json"
 	"errors"
@@ -29,10 +30,23 @@ const (
 // 上游 header 超过 8K 左右就直接返回 400 HTML，正常会话才几百字节，这里留够余量兜底
 const maxCookieHeaderBytes = 4096
 
-// 加密响应结构
-type EncryptedResponse struct {
-	Code int    `json:"code"`
-	Data string `json:"data"`
+// 上游的 JSON 响应偶尔带 UTF-8 BOM，encoding/json 不接受
+var utf8BOM = []byte("\ufeff")
+
+// 失败响应的 data 可能是空数组而不是加密字符串，data 和 errorMsg 都不限定类型，先看 code 再解析
+type encryptedResponse struct {
+	Code     *int            `json:"code"`
+	Data     json.RawMessage `json:"data"`
+	ErrorMsg json.RawMessage `json:"errorMsg"`
+}
+
+// errorMsg 缺失或不是字符串时返回空
+func (r encryptedResponse) message() string {
+	var message string
+	if err := json.Unmarshal(r.ErrorMsg, &message); err != nil {
+		return ""
+	}
+	return message
 }
 
 type Client struct {
@@ -244,36 +258,40 @@ func decryptResponse(resp *Response, ts int64, allowEmptyData bool) (string, err
 		return "", fmt.Errorf("服务器返回 HTML，可能是域名失效或请求特征被拦截 (status=%d, content_type=%s)", resp.StatusCode, resp.Headers.Get("Content-Type"))
 	}
 
-	// 先尝试解析为标准的加密响应
-	var encResp EncryptedResponse
-	if err := json.Unmarshal(resp.Body, &encResp); err != nil {
-		return "", fmt.Errorf("解析加密响应失败: %w", err)
+	var envelope encryptedResponse
+	if err := json.Unmarshal(resp.Body, &envelope); err != nil {
+		return "", fmt.Errorf("解析加密响应失败 (status=%d): %w", resp.StatusCode, err)
 	}
 
-	// 如果返回错误码，直接返回错误（不需要解密）
-	if encResp.Code != CodeSuccess {
-		// 尝试解析错误消息
-		var errorResp struct {
-			Code     int    `json:"code"`
-			ErrorMsg string `json:"errorMsg"`
-		}
-		if err := json.Unmarshal(resp.Body, &errorResp); err == nil && errorResp.ErrorMsg != "" {
-			return "", fmt.Errorf("API 返回错误 (code=%d): %s", errorResp.Code, errorResp.ErrorMsg)
-		}
-		return "", fmt.Errorf("API 返回错误码: %d", encResp.Code)
+	if envelope.Code == nil {
+		return "", fmt.Errorf("响应里没有 code，可能不是 API 返回的 (status=%d)", resp.StatusCode)
 	}
 
-	if allowEmptyData && encResp.Data == "" {
+	message := envelope.message()
+	if *envelope.Code != CodeSuccess {
+		return "", fmt.Errorf("API 返回错误 (status=%d, code=%d, errorMsg=%q)", resp.StatusCode, *envelope.Code, message)
+	}
+
+	var data string
+	if len(envelope.Data) > 0 {
+		if err := json.Unmarshal(envelope.Data, &data); err != nil {
+			return "", fmt.Errorf("解析加密响应的 data 失败 (status=%d, errorMsg=%q): %w", resp.StatusCode, message, err)
+		}
+	}
+	if data == "" {
+		if !allowEmptyData {
+			return "", fmt.Errorf("加密响应缺少 data (status=%d, errorMsg=%q)", resp.StatusCode, message)
+		}
 		if resp.StatusCode < 200 || resp.StatusCode >= 300 {
-			return "", fmt.Errorf("服务器返回 HTTP 错误 (status=%d)", resp.StatusCode)
+			return "", fmt.Errorf("服务器返回 HTTP 错误 (status=%d, errorMsg=%q)", resp.StatusCode, message)
 		}
 		return "", nil
 	}
 
 	// 解密数据
-	plaintext, err := crypto.DecodeRespDataWithSeeds(encResp.Data, ts, crypto.AppDataSecret, crypto.AppTokenSecret2)
+	plaintext, err := crypto.DecodeRespDataWithSeeds(data, ts, crypto.AppDataSecret, crypto.AppTokenSecret2)
 	if err != nil {
-		return "", fmt.Errorf("解密响应数据失败: %w", err)
+		return "", fmt.Errorf("解密响应数据失败 (status=%d, errorMsg=%q): %w", resp.StatusCode, message, err)
 	}
 
 	return plaintext, nil
@@ -359,7 +377,7 @@ func (c *Client) executeRequestOnce(ctx context.Context, opts requestOptions) (*
 	}
 	return &Response{
 		StatusCode: resp.StatusCode,
-		Body:       respBody,
+		Body:       bytes.TrimPrefix(respBody, utf8BOM),
 		Headers:    resp.Header,
 		RequestURL: requestURL,
 	}, nil
