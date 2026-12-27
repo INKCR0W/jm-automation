@@ -37,7 +37,7 @@ func run() int {
 	}
 
 	// 加载配置
-	cfg, err := config.Load(*configPath)
+	cfg, configWarnings, err := config.Load(*configPath)
 	if err != nil {
 		fmt.Fprintf(os.Stderr, "加载配置失败: %v\n", err)
 		return 1
@@ -51,6 +51,9 @@ func run() int {
 	defer logger.Sync()
 
 	logger.Info("程序启动", "version", version, "config", *configPath)
+	for _, warning := range configWarnings {
+		logger.Warn("配置可能有误", "config", *configPath, "detail", warning)
+	}
 
 	ctx, stopSignals := signal.NotifyContext(context.Background(), syscall.SIGINT, syscall.SIGTERM)
 	defer stopSignals()
