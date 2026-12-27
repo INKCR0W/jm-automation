@@ -1,5 +1,5 @@
 server:
-  base_url: "https://www.cdnhjk.net"
+  base_url: "https://www.cdnutc.cc"
   timeout: 30  # 超时时间（秒）
 
 accounts:

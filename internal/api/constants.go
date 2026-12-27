@@ -4,10 +4,10 @@ package api
 
 const (
 	// APP 版本
-	AppVersion = "2.0.20"
+	AppVersion = "2.1.15"
 
 	// 默认域名（会自动更新）
-	DefaultBaseURL = "https://www.cdnhjk.net"
+	DefaultBaseURL = "https://www.cdnutc.cc"
 
 	// 远程域名配置
 	HostConfigSecret = "diosfjckwpqpdfjkvnqQjsik"
@@ -49,16 +49,16 @@ const (
 
 // 远程配置拿不到时的兜底
 var DomainAPIList = []string{
-	"www.cdnhjk.net",
-	"www.cdngwc.cc",
+	"www.cdnutc.cc",
 	"www.cdngwc.net",
 	"www.cdngwc.club",
-	"www.cdnutc.me",
+	"www.cdnbtd.net",
 }
 
 var HostConfigURLs = []string{
 	"https://rup4a04-c02.tos-cn-hongkong.bytepluses.com/newsvr-2025.txt",
 	"https://rup4a04-c01.tos-ap-southeast-1.bytepluses.com/newsvr-2025.txt",
+	"https://rup4a04-c03.tos-cn-beijing.bytepluses.com.cn/newsvr-2025.txt",
 }
 
 // 图片 CDN 域名列表
