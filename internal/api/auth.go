@@ -42,14 +42,13 @@ func (a *AuthAPI) tryUseCachedSession(ctx context.Context) (*LoginData, bool) {
 		return nil, false
 	}
 
-	logger.Info("检测到有效的登录状态，尝试使用已保存的 cookies")
-
 	cachedUserID := a.client.GetUserID()
 	cachedUsername := a.client.GetUsername()
 	if cachedUserID == "" || cachedUsername == "" {
 		logger.Info("缺少缓存的用户信息，重新登录")
 		return nil, false
 	}
+	logger.Info("检测到有效的登录状态，尝试使用已保存的 cookies")
 
 	// 尝试调用一个需要登录的轻量级接口来验证登录状态。
 	ts := time.Now().UnixMilli()
@@ -82,6 +81,9 @@ func (a *AuthAPI) loginWithCredentials(ctx context.Context, username, password s
 		"id_remember":    "on",
 		"submit_login":   "1",
 	}
+
+	// 旧登录状态可能已经失效，带着它登录有被上游拒绝或返回旧会话的风险
+	a.client.ForgetLogin()
 
 	logger.Info("开始登录", "username", username)
 

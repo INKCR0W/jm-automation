@@ -10,6 +10,7 @@ import (
 	"net/url"
 	"os"
 	"path/filepath"
+	"slices"
 	"strings"
 	"sync"
 	"time"
@@ -647,6 +648,18 @@ func (c *Client) GetJWTToken() string {
 	defer c.sessionMu.RUnlock()
 
 	return c.jwtToken
+}
+
+// ForgetLogin 丢弃内存里的 JWT、AVS 和用户信息，登录成功前不能再当作已登录使用
+// 其他 Cookie 保留，所以 HasValidCookies 仍可能返回 true；会话文件等下次保存时才更新
+func (c *Client) ForgetLogin() {
+	c.sessionMu.Lock()
+	defer c.sessionMu.Unlock()
+
+	c.jwtToken, c.userID, c.username = "", "", ""
+	c.cookies = slices.DeleteFunc(slices.Clone(c.cookies), func(entry sessionCookie) bool {
+		return entry.Name == "AVS"
+	})
 }
 
 // HasValidCookies 检查是否有有效的登录 cookies

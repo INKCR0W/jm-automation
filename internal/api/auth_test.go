@@ -12,6 +12,7 @@ import (
 	"net/http/httptest"
 	"net/url"
 	"os"
+	"slices"
 	"strings"
 	"testing"
 	"time"
@@ -230,6 +231,74 @@ func TestLoginReplacesStoredAVSWithLoginBody(t *testing.T) {
 				t.Fatal("login body changed the wire cookie or its HttpOnly attribute")
 			}
 		})
+	}
+}
+
+func TestLoginDoesNotSendStoredCredentials(t *testing.T) {
+	server := httptest.NewServer(http.HandlerFunc(func(w http.ResponseWriter, r *http.Request) {
+		switch r.URL.Path {
+		case PathLogin:
+			if auth, cookie := r.Header.Get("Authorization"), r.Header.Get("Cookie"); auth != "" || cookie != "lang=zh; remember=token" {
+				t.Errorf("login sent Authorization = %q, Cookie = %q, want no JWT and no AVS", auth, cookie)
+			}
+			writeTestLoginResponse(t, w, r)
+		default:
+			if r.Header.Get("Authorization") == "" || !strings.Contains(r.Header.Get("Cookie"), "AVS=stale") {
+				t.Errorf("%s did not send the stored session", r.URL.Path)
+			}
+			http.SetCookie(w, &http.Cookie{Name: "AVS", Value: "anonymous", Path: "/"})
+			w.WriteHeader(http.StatusUnauthorized)
+		}
+	}))
+	t.Cleanup(server.Close)
+
+	c, err := client.NewEphemeral(t.Context(), server.URL, 2*time.Second)
+	if err != nil {
+		t.Fatal(err)
+	}
+	c.SetCookies([]*fhttp.Cookie{
+		{Name: "AVS", Value: "stale", Path: "/"},
+		{Name: "AVS", Value: "stale-domain", Path: PathLogin, Domain: "127.0.0.1"},
+		{Name: "lang", Value: "zh", Path: "/"},
+		{Name: "remember", Value: "token", Path: "/"},
+	})
+	c.SetJWTToken("stale")
+	c.SetUserInfo("42", "test-user")
+
+	if _, err := NewAuthAPI(c).Login(t.Context(), "test-user", "test-password"); err != nil {
+		t.Fatal(err)
+	}
+	if jwt := c.GetJWTToken(); jwt != "" {
+		t.Errorf("JWT = %q after a login response without one, want empty", jwt)
+	}
+}
+
+func TestLoginRetryDoesNotReuseForgottenSession(t *testing.T) {
+	var paths []string
+	server := httptest.NewServer(http.HandlerFunc(func(w http.ResponseWriter, r *http.Request) {
+		paths = append(paths, r.URL.Path)
+		// 模拟失败的响应也下发 Cookie，HasValidCookies 会因此返回 true
+		http.SetCookie(w, &http.Cookie{Name: "AVS", Value: "anonymous", Path: "/"})
+		http.SetCookie(w, &http.Cookie{Name: "remember", Value: "anonymous", Path: "/"})
+		w.WriteHeader(http.StatusServiceUnavailable)
+	}))
+	t.Cleanup(server.Close)
+
+	c, err := client.NewEphemeral(t.Context(), server.URL, 2*time.Second)
+	if err != nil {
+		t.Fatal(err)
+	}
+	c.SetJWTToken("stale")
+	c.SetUserInfo("42", "test-user")
+
+	auth := NewAuthAPI(c)
+	for range 2 {
+		if _, err := auth.Login(t.Context(), "test-user", "test-password"); err == nil {
+			t.Fatal("Login succeeded against an unavailable server")
+		}
+	}
+	if want := []string{"/favorite", PathLogin, PathLogin}; !slices.Equal(paths, want) {
+		t.Fatalf("requests = %q, want %q", paths, want)
 	}
 }
 
