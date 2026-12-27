@@ -2,7 +2,8 @@
 
 # 变量定义
 BINARY_NAME=jm-automation
-VERSION?=$(shell git describe --tags --always --dirty 2>/dev/null || echo "dev")
+DOCKER_IMAGE?=$(BINARY_NAME)
+VERSION?=$(shell git describe --tags --match 'v[0-9]*' --always --dirty 2>/dev/null || echo "dev")
 BUILD_TIME=$(shell date -u +"%Y-%m-%dT%H:%M:%SZ")
 LDFLAGS=-ldflags "-s -w -X main.version=$(VERSION) -X main.buildTime=$(BUILD_TIME)"
 
@@ -15,7 +16,7 @@ help:
 	@echo "  make lint         - 运行代码检查"
 	@echo "  make clean        - 清理构建文件"
 	@echo "  make docker-build - 构建 Docker 镜像"
-	@echo "  make docker-push  - 推送 Docker 镜像"
+	@echo "  make docker-push  - 推送 Docker 镜像，需用 DOCKER_IMAGE 指定仓库"
 	@echo "  make run          - 运行程序"
 	@echo "  make install      - 安装到系统"
 
@@ -75,16 +76,20 @@ docker-build:
 	docker build \
 		--build-arg VERSION=$(VERSION) \
 		--build-arg BUILD_TIME=$(BUILD_TIME) \
-		-t $(BINARY_NAME):$(VERSION) \
-		-t $(BINARY_NAME):latest \
+		-t $(DOCKER_IMAGE):$(VERSION) \
+		-t $(DOCKER_IMAGE):latest \
 		.
 	@echo "Docker 镜像构建完成"
 
 # Docker 推送
 docker-push:
+	@case "$(DOCKER_IMAGE)" in \
+		*/*) ;; \
+		*) echo "请用 DOCKER_IMAGE 指定带仓库的镜像名，并先用同一个值执行 docker-build，例如 DOCKER_IMAGE=ghcr.io/<用户名>/$(BINARY_NAME)"; exit 1 ;; \
+	esac
 	@echo "推送 Docker 镜像..."
-	docker push $(BINARY_NAME):$(VERSION)
-	docker push $(BINARY_NAME):latest
+	docker push $(DOCKER_IMAGE):$(VERSION)
+	docker push $(DOCKER_IMAGE):latest
 	@echo "Docker 镜像推送完成"
 
 # 运行程序
