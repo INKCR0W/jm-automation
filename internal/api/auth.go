@@ -32,7 +32,7 @@ func (a *AuthAPI) Login(ctx context.Context, username, password string) (*LoginD
 		return nil, err
 	}
 
-	logger.Info("登录成功", "uid", loginData.UID, "username", loginData.Username, "level", loginData.Level)
+	logger.Info("登录成功", "uid", loginData.UID, "username", loginData.Username, "user_level", loginData.Level)
 
 	return loginData, nil
 }

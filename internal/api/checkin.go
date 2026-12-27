@@ -105,7 +105,7 @@ func parseDailyCheckInResponse(plaintext string) (*DailyChkData, error) {
 
 	// 如果有 msg 字段且不为空，说明签到成功
 	if chkData.Msg != "" {
-		logger.Info("签到成功", "msg", chkData.Msg)
+		logger.Info("签到成功", "result", chkData.Msg)
 		return &DailyChkData{Success: true, Message: chkData.Msg, Msg: chkData.Msg}, nil
 	}
 
