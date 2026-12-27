@@ -14,7 +14,6 @@ updates:
       - "go"
     commit-message:
       prefix: "chore(deps)"
-      include: "scope"
 
   # GitHub Actions 更新
   - package-ecosystem: "github-actions"
@@ -30,4 +29,3 @@ updates:
       - "github-actions"
     commit-message:
       prefix: "chore(ci)"
-      include: "scope"
