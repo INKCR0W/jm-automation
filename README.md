@@ -29,7 +29,7 @@
 下载[最新稳定版本](https://github.com/INKCR0W/jm-automation/releases/latest)。
 
 #### 开发版本
-从[开发版本下载页](https://github.com/INKCR0W/jm-automation/releases/tag/development-builds)下载最近一次成功发布的 main 构建。新入口首次发布前，可以下载[旧版预发布](https://github.com/INKCR0W/jm-automation/releases/tag/pre-release)。
+从[开发版本下载页](https://github.com/INKCR0W/jm-automation/releases/tag/pre-release)下载最近一次成功发布的 main 构建。
 
 ### 本地运行
 
