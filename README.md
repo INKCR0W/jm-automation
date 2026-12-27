@@ -18,7 +18,7 @@
 
 ## 致谢
 
-- 签到相关逻辑参考了 [Breeze](https://github.com/deretame/Breeze) 项目的实现思路，特此致谢。
+- 签到相关逻辑参考了 [Breeze](https://github.com/breeze-project-org/Breeze) 及其[禁漫插件](https://github.com/deretame/Breeze-plugin-JmComic)的实现思路，特此致谢。
 - 接口签名与域名探活逻辑参考了 [JMComic-qt](https://github.com/tonquer/JMComic-qt) 项目，特此致谢。
 
 ## 快速开始
@@ -99,6 +99,15 @@ docker-compose logs -f
 docker-compose down
 ```
 
+5. 升级
+
+镜像在本地构建，更新代码后要加 `--build`，否则仍会运行旧镜像：
+
+```bash
+git pull
+docker-compose up -d --build
+```
+
 ### Docker 手动部署
 
 1. 构建镜像
@@ -112,16 +121,25 @@ docker build -t jm-automation .
 ```bash
 docker run -d \
   --name jm-automation \
-  -v $(pwd)/config.yaml:/app/config.yaml \
+  --restart unless-stopped \
+  -e TZ=Asia/Shanghai \
+  -v $(pwd)/config.yaml:/app/config.yaml:ro \
   -v $(pwd)/logs:/app/logs \
+  -v $(pwd)/data:/app/data \
   jm-automation
 ```
+
+升级时重新构建镜像，用 `docker rm -f jm-automation` 删除旧容器，再执行上面的命令。
+
+### 登录状态
+
+登录状态保存在工作目录的 `data/cookies` 下，重启后可以继续使用。Docker 部署没有挂载 `data` 时，重建容器后会重新登录。这些文件相当于登录凭证，不要分享或提交到仓库。
 
 ## 配置说明
 
 ```yaml
 server:
-  base_url: "https://www.cdnsha.org"  # API 地址
+  base_url: "https://www.cdnutc.cc"    # 优先使用的 API 地址，失效时会自动切换
   timeout: 30                          # 请求超时（秒）
 
 accounts:
