@@ -4,6 +4,7 @@ import (
 	"context"
 	"encoding/json"
 	"fmt"
+	"strings"
 	"time"
 
 	"github.com/INKCR0W/jm-automation/internal/client"
@@ -101,15 +102,16 @@ func parseDailyCheckInResponse(plaintext string) (*DailyChkData, error) {
 		return nil, fmt.Errorf("解析签到结果失败: %w (原始数据: %s)", err, plaintext)
 	}
 
-	// 检查是否已经签到过（参考 Breeze 实现）
-	if chkData.Msg == "今天已经签到过了" {
-		logger.Info("今天已经签到过了")
-		return &DailyChkData{Success: true, Message: "今天已经签到过了", Msg: chkData.Msg}, nil
-	}
-
-	// 如果有 msg 字段且不为空，说明签到成功
 	if chkData.Msg != "" {
-		logger.Info("签到成功", "result", chkData.Msg)
+		switch {
+		case isAlreadyCheckedIn(chkData.Msg):
+			logger.Info("今天已经签到过了")
+		case isCheckInReward(chkData.Msg):
+			logger.Info("签到成功", "result", chkData.Msg)
+		default:
+			// 上游没有给出错误码，仍按成功处理，留下警告便于发现新的失败提示
+			logger.Warn("签到返回了未知提示，按成功处理", "result", chkData.Msg)
+		}
 		return &DailyChkData{Success: true, Message: chkData.Msg, Msg: chkData.Msg}, nil
 	}
 
@@ -121,6 +123,16 @@ func parseDailyCheckInResponse(plaintext string) (*DailyChkData, error) {
 	}
 
 	return &chkData, nil
+}
+
+// 上游的提示有简体和繁体两种
+func isAlreadyCheckedIn(msg string) bool {
+	return strings.Contains(msg, "已经签到过了") || strings.Contains(msg, "已經簽到過了")
+}
+
+// 签到成功的提示是奖励内容，例如 Jcoin:10 EXP:10
+func isCheckInReward(msg string) bool {
+	return strings.Contains(msg, "Jcoin") || strings.Contains(msg, "EXP")
 }
 
 func (a *CheckInAPI) PerformCheckIn(ctx context.Context) error {

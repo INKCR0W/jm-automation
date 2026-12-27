@@ -30,6 +30,7 @@ func TestDailyCheckInResponse(t *testing.T) {
 		{name: "业务失败", status: http.StatusOK, body: `{"code":403,"data":"","errorMsg":"签到被拒绝"}`, wantErr: "签到被拒绝"},
 		{name: "加密数据损坏", status: http.StatusOK, body: `{"code":200,"data":"invalid!"}`, wantErr: "解密响应数据失败"},
 		{name: "非空响应", status: http.StatusOK, plaintext: `{"msg":"今天已经签到过了"}`, wantMsg: "今天已经签到过了"},
+		{name: "未知提示", status: http.StatusOK, plaintext: `{"msg":"活动维护中"}`, wantMsg: "活动维护中"},
 	}
 
 	for _, tc := range tests {
@@ -72,6 +73,23 @@ func TestDailyCheckInResponse(t *testing.T) {
 				t.Fatalf("result = %+v, err = %v, want success with msg %q", result, err, tc.wantMsg)
 			}
 		})
+	}
+}
+
+func TestClassifyCheckInMessage(t *testing.T) {
+	for _, tc := range []struct {
+		msg         string
+		wantChecked bool
+		wantReward  bool
+	}{
+		{msg: "今天已经签到过了", wantChecked: true},
+		{msg: "今天已經簽到過了", wantChecked: true},
+		{msg: "Jcoin:10 EXP:10", wantReward: true},
+		{msg: "活动维护中"},
+	} {
+		if checked, reward := isAlreadyCheckedIn(tc.msg), isCheckInReward(tc.msg); checked != tc.wantChecked || reward != tc.wantReward {
+			t.Errorf("%q: checked = %t, reward = %t, want %t, %t", tc.msg, checked, reward, tc.wantChecked, tc.wantReward)
+		}
 	}
 }
 
