@@ -7,7 +7,9 @@ import (
 	"net/http/httptest"
 	"strconv"
 	"strings"
+	"sync/atomic"
 	"testing"
+	"testing/synctest"
 	"time"
 
 	"github.com/INKCR0W/jm-automation/internal/client"
@@ -23,9 +25,9 @@ func TestDailyCheckInResponse(t *testing.T) {
 		wantErr   string
 		wantMsg   string
 	}{
-		{name: "缺少 data", status: http.StatusOK, body: `{"code":200}`},
-		{name: "data 为空字符串", status: http.StatusOK, body: `{"code":200,"data":""}`},
-		{name: "data 为 null", status: http.StatusOK, body: `{"code":200,"data":null}`},
+		{name: "缺少 data", status: http.StatusOK, body: `{"code":200}`, wantErr: "缺少 data"},
+		{name: "data 为空字符串", status: http.StatusOK, body: `{"code":200,"data":""}`, wantErr: "缺少 data"},
+		{name: "data 为 null", status: http.StatusOK, body: `{"code":200,"data":null}`, wantErr: "缺少 data"},
 		{name: "HTTP 失败", status: http.StatusForbidden, body: `{"code":200,"data":"","errorMsg":"请先登录"}`, wantErr: `status=403, errorMsg="请先登录"`},
 		{name: "业务失败", status: http.StatusOK, body: `{"code":403,"data":"","errorMsg":"签到被拒绝"}`, wantErr: "签到被拒绝"},
 		{name: "加密数据损坏", status: http.StatusOK, body: `{"code":200,"data":"invalid!"}`, wantErr: "解密响应数据失败"},
@@ -123,10 +125,46 @@ func TestGetDailyListUsesYearOfConfiguredLocation(t *testing.T) {
 	}
 }
 
-func TestDecryptResponseStillRequiresData(t *testing.T) {
-	var c client.Client
-	resp := &client.Response{StatusCode: http.StatusOK, Body: []byte(`{"code":200}`)}
-	if _, err := c.DecryptResponse(resp, 1); err == nil {
-		t.Fatal("DecryptResponse accepted missing encrypted data")
+func TestEmptyCheckInResultReturnsError(t *testing.T) {
+	for _, plaintext := range []string{`{}`, `null`, ``, `{"success":false}`} {
+		want := fmt.Sprintf("(原始数据: %s)", plaintext)
+		if result, err := parseDailyCheckInResponse(plaintext); err == nil || !strings.Contains(err.Error(), want) {
+			t.Errorf("%q: result = %+v, err = %v, want error containing %q", plaintext, result, err, want)
+		}
+	}
+}
+
+func TestPerformCheckInRetriesResponseWithoutData(t *testing.T) {
+	var checkIns atomic.Int32
+	srv := httptest.NewServer(http.HandlerFunc(func(w http.ResponseWriter, r *http.Request) {
+		w.Header().Set("Content-Type", "application/json")
+
+		plaintext := `{"list":[{"id":"test-daily"}]}`
+		if r.URL.Path == PathDailyChk {
+			if checkIns.Add(1) == 1 {
+				_, _ = fmt.Fprint(w, `{"code":200,"data":""}`)
+				return
+			}
+			plaintext = `{"msg":"今天已经签到过了"}`
+		}
+		ts, _, _ := strings.Cut(r.Header.Get("tokenparam"), ",")
+		data := encryptECB(t, []byte(plaintext), []byte(crypto.MD5Hex(ts+crypto.AppDataSecret)))
+		_, _ = fmt.Fprintf(w, `{"code":200,"data":%q}`, data)
+	}))
+	defer srv.Close()
+	// 客户端读着空闲连接时 synctest 的时间不会前进，所以每次响应后都断开
+	srv.Config.SetKeepAlivesEnabled(false)
+
+	synctest.Test(t, func(t *testing.T) {
+		c, err := client.NewEphemeral(t.Context(), srv.URL, time.Second)
+		if err != nil {
+			t.Fatal(err)
+		}
+		if err := NewCheckInAPI(c, "test-user", time.UTC).PerformCheckIn(t.Context()); err != nil {
+			t.Errorf("PerformCheckIn returned %v, want success after retry", err)
+		}
+	})
+	if got := checkIns.Load(); got != 2 {
+		t.Errorf("check-in requests = %d, want 2", got)
 	}
 }

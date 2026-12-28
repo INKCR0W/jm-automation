@@ -243,17 +243,8 @@ func (c *Client) postForm(ctx context.Context, path string, formData map[string]
 	})
 }
 
-// DecryptResponse 解密 API 响应
+// DecryptResponse 解密 API 响应，code 不是 200 或没有 data 时返回错误
 func (c *Client) DecryptResponse(resp *Response, ts int64) (string, error) {
-	return decryptResponse(resp, ts, false)
-}
-
-// DecryptResponseWithOptionalData 允许成功响应不包含加密数据
-func (c *Client) DecryptResponseWithOptionalData(resp *Response, ts int64) (string, error) {
-	return decryptResponse(resp, ts, true)
-}
-
-func decryptResponse(resp *Response, ts int64, allowEmptyData bool) (string, error) {
 	bodyText := strings.TrimSpace(string(resp.Body))
 	if strings.HasPrefix(bodyText, "<") {
 		return "", fmt.Errorf("服务器返回 HTML，可能是域名失效或请求特征被拦截 (status=%d, content_type=%s)", resp.StatusCode, resp.Headers.Get("Content-Type"))
@@ -280,13 +271,7 @@ func decryptResponse(resp *Response, ts int64, allowEmptyData bool) (string, err
 		}
 	}
 	if data == "" {
-		if !allowEmptyData {
-			return "", fmt.Errorf("加密响应缺少 data (status=%d, errorMsg=%q)", resp.StatusCode, message)
-		}
-		if resp.StatusCode < 200 || resp.StatusCode >= 300 {
-			return "", fmt.Errorf("服务器返回 HTTP 错误 (status=%d, errorMsg=%q)", resp.StatusCode, message)
-		}
-		return "", nil
+		return "", fmt.Errorf("加密响应缺少 data (status=%d, errorMsg=%q)", resp.StatusCode, message)
 	}
 
 	// 解密数据

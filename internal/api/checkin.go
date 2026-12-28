@@ -78,7 +78,7 @@ func (a *CheckInAPI) DailyCheckIn(ctx context.Context, dailyID string) (*DailyCh
 		return nil, fmt.Errorf("签到请求失败: %w", err)
 	}
 
-	plaintext, err := a.client.DecryptResponseWithOptionalData(resp, ts)
+	plaintext, err := a.client.DecryptResponse(resp, ts)
 	if err != nil {
 		return nil, fmt.Errorf("解密签到响应失败: %w", err)
 	}
@@ -91,15 +91,14 @@ func (a *CheckInAPI) DailyCheckIn(ctx context.Context, dailyID string) (*DailyCh
 }
 
 func parseDailyCheckInResponse(plaintext string) (*DailyChkData, error) {
-	// 如果返回空字符串，可能是已经签到过了或签到成功但无返回数据
-	if plaintext == "" || plaintext == "{}" {
-		logger.Info("签到完成（空响应，可能已签到或签到成功）")
-		return &DailyChkData{Success: true, Message: "签到完成", Msg: ""}, nil
-	}
-
 	var chkData DailyChkData
 	if err := json.Unmarshal([]byte(plaintext), &chkData); err != nil {
 		return nil, fmt.Errorf("解析签到结果失败: %w (原始数据: %s)", err, plaintext)
+	}
+
+	// 没有签上时上游也可能返回空结果而不是报错，不能当成签到成功
+	if chkData == (DailyChkData{}) {
+		return nil, fmt.Errorf("签到结果没有内容 (原始数据: %s)", plaintext)
 	}
 
 	if chkData.Msg != "" {
