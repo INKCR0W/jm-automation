@@ -14,6 +14,7 @@ import (
 	"time"
 
 	"github.com/INKCR0W/jm-automation/internal/client"
+	"github.com/INKCR0W/jm-automation/internal/logtest"
 	"github.com/INKCR0W/jm-automation/pkg/crypto"
 	fhttp "github.com/bogdanfinn/fhttp"
 )
@@ -105,6 +106,33 @@ func TestLoginRoutesByConfirmedCachedSession(t *testing.T) {
 			}
 		})
 	}
+}
+
+func TestUnusableSessionIsLoggedWithItsReason(t *testing.T) {
+	readLog := logtest.Capture(t, "info")
+	srv := httptest.NewServer(http.HandlerFunc(func(w http.ResponseWriter, r *http.Request) {
+		if r.URL.Path == PathFavorite {
+			writeRoutingResponse(t, w, `{"code":200,"data":""}`)
+			return
+		}
+		writeEncryptedRoutingResponse(t, w, r, `{"uid":"fresh-user","username":"test-user","s":"avs"}`)
+	}))
+	t.Cleanup(srv.Close)
+
+	c := newRoutingTestClient(t, srv.URL)
+	c.SetJWTToken("fixture-jwt")
+	c.SetUserInfo("cached-user", "test-user")
+	if _, err := NewAuthAPI(c).Login(t.Context(), "test-user", "test-password"); err != nil {
+		t.Fatal(err)
+	}
+
+	log := readLog()
+	for line := range strings.Lines(log) {
+		if strings.Contains(line, "已保存的登录状态无效") && strings.Contains(line, "缺少 data") {
+			return
+		}
+	}
+	t.Fatalf("log = %q, want the reason why the session was not used", log)
 }
 
 // 首选只坏 GET，备用只坏登录

@@ -15,6 +15,7 @@ import (
 	"time"
 
 	"github.com/INKCR0W/jm-automation/internal/client"
+	"github.com/INKCR0W/jm-automation/internal/logtest"
 	"github.com/INKCR0W/jm-automation/pkg/crypto"
 )
 
@@ -95,6 +96,32 @@ func TestClassifyCheckInMessage(t *testing.T) {
 		if checked, reward := isAlreadyCheckedIn(tc.msg), isCheckInReward(tc.msg); checked != tc.wantChecked || reward != tc.wantReward {
 			t.Errorf("%q: checked = %t, reward = %t, want %t, %t", tc.msg, checked, reward, tc.wantChecked, tc.wantReward)
 		}
+	}
+}
+
+func TestCheckInResultIsLogged(t *testing.T) {
+	for _, tc := range []struct {
+		name      string
+		plaintext string
+		wantLevel string
+		wantText  string
+	}{
+		{name: "已经签到", plaintext: `{"msg":"今天已經簽到過了"}`, wantLevel: "INFO", wantText: "今天已经签到过了"},
+		{name: "签到奖励", plaintext: `{"msg":"Jcoin:10 EXP:10"}`, wantLevel: "INFO", wantText: `签到成功	{"result": "Jcoin:10 EXP:10"}`},
+		{name: "未知提示", plaintext: `{"msg":"活动维护中"}`, wantLevel: "WARN", wantText: `签到返回了未知提示，按成功处理	{"result": "活动维护中"}`},
+		{name: "没有 msg 的成功", plaintext: `{"success":true,"message":"完成"}`, wantLevel: "INFO", wantText: `签到成功	{"message": "完成"}`},
+		{name: "没有 msg 的失败", plaintext: `{"success":false,"message":"活动已结束"}`, wantLevel: "WARN", wantText: `签到失败	{"message": "活动已结束"}`},
+	} {
+		t.Run(tc.name, func(t *testing.T) {
+			readLog := logtest.Capture(t, "info")
+			if _, err := parseDailyCheckInResponse(tc.plaintext); err != nil {
+				t.Fatal(err)
+			}
+			got := readLog()
+			if strings.Count(got, "\n") != 1 || !strings.Contains(got, "\t"+tc.wantLevel+"\t") || !strings.Contains(got, tc.wantText) {
+				t.Fatalf("log = %q, want one %s line with %q", got, tc.wantLevel, tc.wantText)
+			}
+		})
 	}
 }
 
