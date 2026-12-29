@@ -74,7 +74,7 @@ func TestStopCancelsHTTP2Redial(t *testing.T) {
 		lifetime:  ctx,
 		cron:      cron.New(),
 		clientMap: make(map[string]*client.Client),
-		baseURLs:  []string{server.URL},
+		domains:   client.NewDomainPool([]string{server.URL}),
 		config: &config.Config{
 			Server:    config.ServerConfig{BaseURL: server.URL, Timeout: 30},
 			Scheduler: config.SchedulerConfig{Cron: "@every 1s"},
@@ -90,7 +90,7 @@ func TestStopCancelsHTTP2Redial(t *testing.T) {
 	if err != nil {
 		t.Fatal(err)
 	}
-	resp, err := c.Get(ctx, "/", nil)
+	resp, err := c.Get(ctx, "/", nil, acceptAny)
 	if err != nil {
 		t.Fatal(err)
 	}
@@ -102,7 +102,7 @@ func TestStopCancelsHTTP2Redial(t *testing.T) {
 
 	result := make(chan error, 1)
 	s.resolveBaseURLs = func(ctx context.Context, _ string) api.Resolution {
-		_, err := c.Get(ctx, "/", nil)
+		_, err := c.Get(ctx, "/", nil, acceptAny)
 		result <- err
 		return api.Resolution{}
 	}

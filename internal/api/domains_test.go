@@ -264,8 +264,8 @@ func TestPromoteLiveBaseURLStopsAtProbeLimit(t *testing.T) {
 	if probes != maxProbedCandidates {
 		t.Fatalf("probes = %d, want %d", probes, maxProbedCandidates)
 	}
-	if len(got) != len(candidates) {
-		t.Fatalf("candidate count = %d, want %d", len(got), len(candidates))
+	if want := slices.Concat(candidates[maxProbedCandidates:], candidates[:maxProbedCandidates]); !slices.Equal(got, want) {
+		t.Fatalf("order = %q, want the untried candidates first: %q", got, want)
 	}
 }
 
@@ -312,27 +312,6 @@ func TestProbeSettingParsesResponse(t *testing.T) {
 			err := probeSetting(t.Context(), srv.URL)
 			if tc.wantErr == "" && err != nil || tc.wantErr != "" && (err == nil || !strings.Contains(err.Error(), tc.wantErr)) {
 				t.Fatalf("probeSetting error = %v, want %q", err, tc.wantErr)
-			}
-		})
-	}
-}
-
-func TestResolutionDegraded(t *testing.T) {
-	tests := []struct {
-		name   string
-		res    Resolution
-		wantIt bool
-	}{
-		{"啥都没拿到", Resolution{}, true},
-		{"远程配置拿到了，但探活失败", Resolution{Remote: true}, true},
-		{"探活通了", Resolution{Live: true}, false},
-		{"都拿到了", Resolution{Remote: true, Live: true}, false},
-	}
-
-	for _, tt := range tests {
-		t.Run(tt.name, func(t *testing.T) {
-			if got := tt.res.Degraded(); got != tt.wantIt {
-				t.Fatalf("Degraded() = %v, want %v", got, tt.wantIt)
 			}
 		})
 	}

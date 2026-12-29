@@ -55,14 +55,11 @@ type Client struct {
 		Do(*http.Request) (*http.Response, error)
 	}
 
-	baseURL         string
-	baseURLs        []string
-	baseURLRevision uint64
-
+	domains    *DomainPool
 	timeout    time.Duration
 	cookies    []sessionCookie
 	saveMu     sync.Mutex
-	sessionMu  sync.RWMutex // 保护 cookies、baseURL、JWT 和用户信息等会话状态的并发访问
+	sessionMu  sync.RWMutex // 保护 cookies、JWT 和用户信息等会话状态的并发访问，持有时可以读 domains
 	cookieFile string
 	userID     string
 	username   string
@@ -74,22 +71,26 @@ type Response struct {
 	Body       []byte
 	Headers    http.Header
 	RequestURL *url.URL
-
-	baseURLSelection baseURLSelection
 }
 
-type baseURLSelection struct {
-	client   *Client
-	baseURL  string
-	revision uint64
+// ResponseCheck 判断响应是否有效，每收到一个完整响应都会调用，返回 nil 表示接受
+// 返回错误时换下一个域名，所以一次请求可能调用多次；错误里包含 *RejectionError 表示这个域名明确拒绝，第二个拒绝会结束请求
+type ResponseCheck func(*Response) error
+
+// RejectionError 表示上游正常应答，但给出了非 200 的业务错误码，或业务数据只有提示、没有成功标志
+// 请求方法返回的错误里包含它时，表示至少两个域名都明确拒绝
+type RejectionError struct {
+	StatusCode int
+	Code       int
+	Message    string
 }
 
-type baseURLConfirmation uint8
-
-const (
-	confirmHTTPStatus baseURLConfirmation = iota
-	confirmAPIResult
-)
+func (e *RejectionError) Error() string {
+	if e.Code == CodeSuccess {
+		return fmt.Sprintf("API 没有给出成功结果 (status=%d, message=%q)", e.StatusCode, e.Message)
+	}
+	return fmt.Sprintf("API 返回错误 (status=%d, code=%d, errorMsg=%q)", e.StatusCode, e.Code, e.Message)
+}
 
 // CookieData Cookie 持久化数据结构
 type CookieData struct {
@@ -113,8 +114,9 @@ type SessionData struct {
 	JWTToken string       `json:"jwt_token,omitempty"`
 }
 
-func New(lifetime context.Context, baseURL string, timeout time.Duration, username string) (*Client, error) {
-	client, err := NewEphemeral(lifetime, baseURL, timeout)
+// New 创建账号客户端并加载已保存的会话，所有账号应传入同一个 domains
+func New(lifetime context.Context, domains *DomainPool, timeout time.Duration, username string) (*Client, error) {
+	client, err := NewEphemeral(lifetime, domains, timeout)
 	if err != nil {
 		return nil, err
 	}
@@ -139,12 +141,12 @@ func New(lifetime context.Context, baseURL string, timeout time.Duration, userna
 }
 
 // NewEphemeral 使用与账号客户端相同的 TLS 指纹，连接随 lifetime 结束
-func NewEphemeral(lifetime context.Context, baseURL string, timeout time.Duration) (*Client, error) {
+func NewEphemeral(lifetime context.Context, domains *DomainPool, timeout time.Duration) (*Client, error) {
 	if err := lifetime.Err(); err != nil {
 		return nil, err
 	}
 	client := &Client{
-		baseURL: strings.TrimRight(baseURL, "/"),
+		domains: domains,
 		timeout: timeout,
 	}
 	timeoutSeconds := int(timeout.Seconds())
@@ -163,74 +165,38 @@ func NewEphemeral(lifetime context.Context, baseURL string, timeout time.Duratio
 	return client, nil
 }
 
-func (c *Client) SetBaseURLs(baseURLs []string) {
-	c.sessionMu.Lock()
-	defer c.sessionMu.Unlock()
-
-	c.baseURLs = make([]string, 0, len(baseURLs))
-	for _, baseURL := range baseURLs {
-		baseURL = strings.TrimRight(strings.TrimSpace(baseURL), "/")
-		if baseURL != "" {
-			c.baseURLs = append(c.baseURLs, baseURL)
-		}
-	}
-	if len(c.baseURLs) > 0 {
-		c.baseURL = c.baseURLs[0]
-	}
-	c.baseURLRevision++
-}
-
+// BaseURL 返回当前最先请求的域名，没有候选时返回空字符串
 func (c *Client) BaseURL() string {
-	c.sessionMu.RLock()
-	defer c.sessionMu.RUnlock()
-
-	return c.baseURL
+	if baseURLs := c.domains.Snapshot(); len(baseURLs) > 0 {
+		return baseURLs[0]
+	}
+	return ""
 }
 
-// ConfirmBaseURL 在业务调用确认响应成功后将产生它的备用候选设为首选
-func (c *Client) ConfirmBaseURL(ctx context.Context, resp *Response) {
-	selection := resp.baseURLSelection
-	if selection.client != c {
-		return
-	}
-
-	c.sessionMu.Lock()
-	defer c.sessionMu.Unlock()
-
-	// 更新候选或首选后，旧请求的结果不能再次覆盖首选
-	if ctx.Err() == nil && selection.revision == c.baseURLRevision {
-		c.baseURL = selection.baseURL
-		c.baseURLRevision++
-	}
-}
-
-// GetWithToken 发送带 token 的 GET 请求，调用方验证业务结果后可确认首选域名
-func (c *Client) GetWithToken(ctx context.Context, path string, ts int64, appVersion string) (*Response, error) {
+// GetWithToken 发送带 token 的 GET 请求，返回第一个通过 check 的响应
+func (c *Client) GetWithToken(ctx context.Context, path string, ts int64, appVersion string, check ResponseCheck) (*Response, error) {
 	token, tokenparam := crypto.TokenAndTokenParam(ts, appVersion)
 	headers := map[string]string{
 		"token":      token,
 		"tokenparam": tokenparam,
 	}
-	return c.doRequest(ctx, http.MethodGet, path, nil, headers, confirmAPIResult)
+	return c.Get(ctx, path, headers, check)
 }
 
-// PostFormWithToken 发送带 token 的 POST 表单请求，调用方验证业务结果后可确认首选域名
-func (c *Client) PostFormWithToken(ctx context.Context, path string, formData map[string]string, ts int64, appVersion string) (*Response, error) {
+// PostFormWithToken 发送带 token 的 POST 表单请求，返回第一个通过 check 的响应
+// 换域名时会重复提交，只能用于重复提交没有副作用的接口
+func (c *Client) PostFormWithToken(ctx context.Context, path string, formData map[string]string, ts int64, appVersion string, check ResponseCheck) (*Response, error) {
 	token, tokenparam := crypto.TokenAndTokenParam(ts, appVersion)
 	headers := map[string]string{
 		"token":        token,
 		"tokenparam":   tokenparam,
 		"Content-Type": "application/x-www-form-urlencoded",
 	}
-	return c.postForm(ctx, path, formData, headers, confirmAPIResult)
+	return c.PostForm(ctx, path, formData, headers, check)
 }
 
-// PostForm 发送 POST 表单请求
-func (c *Client) PostForm(ctx context.Context, path string, formData map[string]string, headers map[string]string) (*Response, error) {
-	return c.postForm(ctx, path, formData, headers, confirmHTTPStatus)
-}
-
-func (c *Client) postForm(ctx context.Context, path string, formData map[string]string, headers map[string]string, confirmation baseURLConfirmation) (*Response, error) {
+// PostForm 发送 POST 表单请求，换域名时会重复提交
+func (c *Client) PostForm(ctx context.Context, path string, formData map[string]string, headers map[string]string, check ResponseCheck) (*Response, error) {
 	// 构建 form data
 	values := url.Values{}
 	for k, v := range formData {
@@ -238,9 +204,9 @@ func (c *Client) postForm(ctx context.Context, path string, formData map[string]
 	}
 	body := values.Encode()
 
-	return c.doWithBaseURLFallback(ctx, http.MethodPost, confirmation, func(baseURL string) (*Response, error) {
+	return c.doWithBaseURLFallback(ctx, func(baseURL string) (*Response, error) {
 		return c.doRequestRawOnce(ctx, http.MethodPost, baseURL, path, body, headers)
-	})
+	}, check)
 }
 
 // DecryptResponse 解密 API 响应，code 不是 200 或没有 data 时返回错误
@@ -261,7 +227,12 @@ func (c *Client) DecryptResponse(resp *Response, ts int64) (string, error) {
 
 	message := envelope.message()
 	if *envelope.Code != CodeSuccess {
-		return "", fmt.Errorf("API 返回错误 (status=%d, code=%d, errorMsg=%q)", resp.StatusCode, *envelope.Code, message)
+		rejection := &RejectionError{StatusCode: resp.StatusCode, Code: *envelope.Code, Message: message}
+		if resp.StatusCode >= http.StatusInternalServerError {
+			// 5xx 说明服务没有正常应答，错误码不算业务层的明确拒绝
+			return "", errors.New(rejection.Error())
+		}
+		return "", rejection
 	}
 
 	var data string
@@ -283,12 +254,12 @@ func (c *Client) DecryptResponse(resp *Response, ts int64) (string, error) {
 	return plaintext, nil
 }
 
-func (c *Client) Get(ctx context.Context, path string, headers map[string]string) (*Response, error) {
-	return c.doRequest(ctx, http.MethodGet, path, nil, headers, confirmHTTPStatus)
+func (c *Client) Get(ctx context.Context, path string, headers map[string]string, check ResponseCheck) (*Response, error) {
+	return c.doRequest(ctx, http.MethodGet, path, nil, headers, check)
 }
 
-func (c *Client) Post(ctx context.Context, path string, body interface{}, headers map[string]string) (*Response, error) {
-	return c.doRequest(ctx, http.MethodPost, path, body, headers, confirmHTTPStatus)
+func (c *Client) Post(ctx context.Context, path string, body interface{}, headers map[string]string, check ResponseCheck) (*Response, error) {
+	return c.doRequest(ctx, http.MethodPost, path, body, headers, check)
 }
 
 func (c *Client) doRequestRawOnce(ctx context.Context, method, baseURL, path, body string, headers map[string]string) (*Response, error) {
@@ -369,55 +340,67 @@ func (c *Client) executeRequestOnce(ctx context.Context, opts requestOptions) (*
 	}, nil
 }
 
-func (c *Client) doRequest(ctx context.Context, method, path string, body interface{}, headers map[string]string, confirmation baseURLConfirmation) (*Response, error) {
-	return c.doWithBaseURLFallback(ctx, method, confirmation, func(baseURL string) (*Response, error) {
+func (c *Client) doRequest(ctx context.Context, method, path string, body interface{}, headers map[string]string, check ResponseCheck) (*Response, error) {
+	return c.doWithBaseURLFallback(ctx, func(baseURL string) (*Response, error) {
 		return c.doRequestOnce(ctx, method, baseURL, path, body, headers)
-	})
+	}, check)
 }
 
-func (c *Client) doWithBaseURLFallback(ctx context.Context, method string, confirmation baseURLConfirmation, execute func(baseURL string) (*Response, error)) (*Response, error) {
-	baseURLs, revision := c.requestBaseURLs()
-	var lastResp *Response
-	var lastErr error
+// doWithBaseURLFallback 按请求开始时的顺序依次尝试，每个域名最多一次，直到响应通过 check 或两个域名明确拒绝
+// 只有一个域名拒绝时，可能是它自己有问题，不能当成上游的答复
+func (c *Client) doWithBaseURLFallback(ctx context.Context, execute func(baseURL string) (*Response, error), check ResponseCheck) (*Response, error) {
+	if err := ctx.Err(); err != nil {
+		return nil, err
+	}
+	baseURLs := c.domains.Snapshot()
+	if len(baseURLs) == 0 {
+		return nil, errors.New("没有可用的 API 域名候选")
+	}
 
+	var lastErr, rejectionErr error
+	var rejectedURL string // 第一个明确拒绝的域名
 	for i, baseURL := range baseURLs {
-		if err := ctx.Err(); err != nil {
-			return nil, err
+		if i > 0 {
+			logger.Warn("API 域名失败，改用下一个候选", "base_url", baseURLs[i-1], "next_base_url", baseURL, "error", lastErr)
 		}
+
 		resp, err := execute(baseURL)
-		if contextErr := ctx.Err(); contextErr != nil {
-			return nil, contextErr
+		isAnswered := err == nil
+		if isAnswered {
+			err = check(resp)
 		}
-		if err != nil {
-			lastErr = err
-			continue
+		// 取消和整轮超时不代表域名有问题，不能影响顺序
+		if ctxErr := ctx.Err(); ctxErr != nil {
+			return nil, ctxErr
 		}
-		if method == http.MethodGet && isGatewayFailure(resp.StatusCode) {
-			logger.Debug("API 网关暂不可用", "status", resp.StatusCode, "base_url", baseURL)
-		} else if !looksLikeHTML(resp) {
-			if i > 0 && resp.StatusCode >= 200 && resp.StatusCode < 300 {
-				resp.baseURLSelection = baseURLSelection{client: c, baseURL: baseURL, revision: revision}
-				if confirmation == confirmHTTPStatus {
-					c.ConfirmBaseURL(ctx, resp)
-				}
-			}
+
+		var rejection *RejectionError
+		switch {
+		case err == nil:
+			c.domains.Confirm(baseURL)
 			return resp, nil
+		case errors.As(err, &rejection):
+			if rejectedURL != "" {
+				return nil, fmt.Errorf("API 域名 %s: %w", baseURL, err)
+			}
+			rejectedURL, rejectionErr = baseURL, err
+		case !isAnswered:
+			// 只后移没有应答的，再试一次可能又要等到超时；应答无效的留在原位，等成功的域名排到它前面
+			c.domains.Demote(baseURL)
 		}
-		lastResp = resp
+		lastErr = err
 	}
 
-	if lastResp != nil {
-		return lastResp, nil
-	}
-	return nil, lastErr
-}
-
-func isGatewayFailure(status int) bool {
-	switch status {
-	case http.StatusBadGateway, http.StatusServiceUnavailable, http.StatusGatewayTimeout:
-		return true
+	lastURL := baseURLs[len(baseURLs)-1]
+	err := fmt.Errorf("已尝试 %d 个 API 域名，最后一个 %s 失败: %w", len(baseURLs), lastURL, lastErr)
+	// 只有一个域名拒绝时只保留文字，不带 RejectionError，免得调用方当成上游的答复
+	switch rejectedURL {
+	case "":
+		return nil, err
+	case lastURL:
+		return nil, errors.New(err.Error())
 	default:
-		return false
+		return nil, fmt.Errorf("%v；只有 %s 明确拒绝: %v", err, rejectedURL, rejectionErr)
 	}
 }
 
@@ -440,32 +423,6 @@ func (c *Client) doRequestOnce(ctx context.Context, method, baseURL, path string
 		headers:            headers,
 		defaultContentType: defaultContentType,
 	})
-}
-
-func (c *Client) requestBaseURLs() ([]string, uint64) {
-	c.sessionMu.RLock()
-	defer c.sessionMu.RUnlock()
-
-	if len(c.baseURLs) == 0 {
-		return []string{c.baseURL}, c.baseURLRevision
-	}
-
-	out := make([]string, 0, len(c.baseURLs))
-	if c.baseURL != "" {
-		out = append(out, c.baseURL)
-	}
-	for _, baseURL := range c.baseURLs {
-		if baseURL != c.baseURL {
-			out = append(out, baseURL)
-		}
-	}
-	return out, c.baseURLRevision
-}
-
-func looksLikeHTML(resp *Response) bool {
-	body := strings.TrimSpace(string(resp.Body))
-	contentType := strings.ToLower(resp.Headers.Get("Content-Type"))
-	return strings.HasPrefix(body, "<") || strings.Contains(contentType, "text/html")
 }
 
 // SaveCookies 保存 cookies 到文件

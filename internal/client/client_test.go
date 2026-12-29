@@ -35,14 +35,14 @@ func TestLoadCookiesSupportsJWTOnlySession(t *testing.T) {
 	}
 	defer func() { _ = os.Chdir(wd) }()
 
-	c, err := New(t.Context(), "https://example.test", time.Second, "jwt-only")
+	c, err := New(t.Context(), NewDomainPool([]string{"https://example.test"}), time.Second, "jwt-only")
 	if err != nil {
 		t.Fatalf("new client failed: %v", err)
 	}
 	c.SetJWTToken("token-123")
 	c.SetUserInfo("42", "tester")
 
-	loaded, err := New(t.Context(), "https://example.test", time.Second, "jwt-only")
+	loaded, err := New(t.Context(), NewDomainPool([]string{"https://example.test"}), time.Second, "jwt-only")
 	if err != nil {
 		t.Fatalf("new client with persisted session failed: %v", err)
 	}
@@ -148,6 +148,20 @@ func TestLoadCookiesSupportsLegacyCookieFormat(t *testing.T) {
 	if cookies[0].Value != "legacy-token" {
 		t.Fatalf("legacy cookie value = %q, want legacy-token", cookies[0].Value)
 	}
+}
+
+func TestLoadCookiesBindsUnscopedCookiesToTheFirstDomain(t *testing.T) {
+	const failed, current, other = "https://failed.example.test", "https://current.example.net", "https://other.example.org"
+	c := newSessionTestClient(t, failed, current, other)
+	c.domains.Demote(failed)
+	writeSessionFile(t, c.cookieFile, []CookieData{{Name: "remember", Value: "legacy-token"}})
+
+	if err := c.LoadCookies(); err != nil {
+		t.Fatal(err)
+	}
+	assertSessionCookieHeader(t, c, current+"/home", "remember=legacy-token")
+	assertSessionCookieHeader(t, c, failed+"/home", "")
+	assertSessionCookieHeader(t, c, other+"/home", "")
 }
 
 func TestSaveAndLoadCookiesPreservesSecurityAttributes(t *testing.T) {
@@ -304,7 +318,7 @@ func TestDecryptResponseRejectsMalformedResponses(t *testing.T) {
 func TestDoRequestOnceBuildsJSONRequest(t *testing.T) {
 	stub := &stubHTTPClient{}
 	c := &Client{
-		baseURL:    "https://example.test",
+		domains:    NewDomainPool([]string{"https://example.test"}),
 		cookieFile: t.TempDir() + "/session.json",
 	}
 	c.useStubHTTPClient(stub)
@@ -353,7 +367,7 @@ func TestDoRequestRawOncePreservesRawBodyAndCookies(t *testing.T) {
 		},
 	}
 	c := &Client{
-		baseURL:    "https://example.test",
+		domains:    NewDomainPool([]string{"https://example.test"}),
 		cookieFile: t.TempDir() + "/session.json",
 	}
 	c.useStubHTTPClient(stub)
@@ -467,10 +481,10 @@ func TestRequestsOnlySendMatchingCookies(t *testing.T) {
 	for _, tt := range tests {
 		t.Run(tt.name, func(t *testing.T) {
 			stub := &stubHTTPClient{}
-			c := &Client{baseURL: tt.baseURL}
+			c := &Client{domains: NewDomainPool([]string{tt.baseURL})}
 			c.useStubHTTPClient(stub)
 			c.SetCookies(cookies)
-			if _, err := c.Get(context.Background(), tt.path, nil); err != nil {
+			if _, err := c.Get(context.Background(), tt.path, nil, acceptAny); err != nil {
 				t.Fatal(err)
 			}
 			req := stub.lastRequest(t)
@@ -533,7 +547,7 @@ func TestRedirectRechecksCookiePath(t *testing.T) {
 	}))
 	t.Cleanup(server.Close)
 
-	c, err := NewEphemeral(t.Context(), server.URL, 2*time.Second)
+	c, err := NewEphemeral(t.Context(), NewDomainPool([]string{server.URL}), 2*time.Second)
 	if err != nil {
 		t.Fatal(err)
 	}
@@ -541,7 +555,7 @@ func TestRedirectRechecksCookiePath(t *testing.T) {
 		{Name: "AVS", Value: "legacy"},
 		{Name: "path", Value: "session", Path: "/private"},
 	})
-	resp, err := c.Get(context.Background(), "/private/start", nil)
+	resp, err := c.Get(context.Background(), "/private/start", nil, acceptAny)
 	if err != nil {
 		t.Fatal(err)
 	}
@@ -570,89 +584,18 @@ func TestRedirectDoesNotRestoreCookiesOnUnrelatedHost(t *testing.T) {
 	t.Cleanup(initial.Close)
 
 	baseURL := strings.Replace(initial.URL, "127.0.0.1", "localhost", 1)
-	c, err := NewEphemeral(t.Context(), baseURL, 2*time.Second)
+	c, err := NewEphemeral(t.Context(), NewDomainPool([]string{baseURL}), 2*time.Second)
 	if err != nil {
 		t.Fatal(err)
 	}
 	c.SetCookies([]*http.Cookie{{Name: "AVS", Value: "legacy"}})
-	if _, err := c.Get(context.Background(), "/start", nil); err != nil {
+	if _, err := c.Get(context.Background(), "/start", nil, acceptAny); err != nil {
 		t.Fatal(err)
 	}
 }
 
-func TestDoWithBaseURLFallbackRetriesHTMLAndPromotesWorkingBaseURL(t *testing.T) {
-	c := &Client{
-		baseURL:    "https://html.test",
-		baseURLs:   []string{"https://html.test", "https://json.test"},
-		cookieFile: t.TempDir() + "/session.json",
-	}
-
-	calls := make([]string, 0, 2)
-	resp, err := c.doWithBaseURLFallback(t.Context(), http.MethodGet, confirmHTTPStatus, func(baseURL string) (*Response, error) {
-		calls = append(calls, baseURL)
-		if baseURL == "https://html.test" {
-			return &Response{
-				StatusCode: http.StatusOK,
-				Body:       []byte("<html>blocked</html>"),
-				Headers: http.Header{
-					"Content-Type": {"text/html; charset=utf-8"},
-				},
-			}, nil
-		}
-
-		return &Response{
-			StatusCode: http.StatusOK,
-			Body:       []byte(`{"ok":true}`),
-			Headers: http.Header{
-				"Content-Type": {"application/json"},
-			},
-		}, nil
-	})
-	if err != nil {
-		t.Fatalf("fallback request failed: %v", err)
-	}
-
-	if got := strings.Join(calls, ","); got != "https://html.test,https://json.test" {
-		t.Fatalf("called base URLs = %q, want html then json", got)
-	}
-	if string(resp.Body) != `{"ok":true}` {
-		t.Fatalf("response body = %q, want json response from fallback base URL", string(resp.Body))
-	}
-	if got := c.BaseURL(); got != "https://json.test" {
-		t.Fatalf("baseURL = %q, want promoted working base URL", got)
-	}
-}
-
-func TestDoWithBaseURLFallbackReturnsLastHTMLResponse(t *testing.T) {
-	c := &Client{
-		baseURL:    "https://one.test",
-		baseURLs:   []string{"https://one.test", "https://two.test"},
-		cookieFile: t.TempDir() + "/session.json",
-	}
-
-	resp, err := c.doWithBaseURLFallback(t.Context(), http.MethodGet, confirmHTTPStatus, func(baseURL string) (*Response, error) {
-		return &Response{
-			StatusCode: http.StatusOK,
-			Body:       []byte("<html>" + baseURL + "</html>"),
-			Headers: http.Header{
-				"Content-Type": {"text/html"},
-			},
-		}, nil
-	})
-	if err != nil {
-		t.Fatalf("all-html fallback returned error: %v", err)
-	}
-
-	if string(resp.Body) != "<html>https://two.test</html>" {
-		t.Fatalf("response body = %q, want last HTML response", string(resp.Body))
-	}
-	if got := c.BaseURL(); got != "https://one.test" {
-		t.Fatalf("baseURL = %q, want original base URL when every candidate returns HTML", got)
-	}
-}
-
 func TestClientConcurrentCookieAccessIsRaceFree(t *testing.T) {
-	c := &Client{baseURL: "https://example.test"}
+	c := &Client{domains: NewDomainPool([]string{"https://example.test"})}
 	c.useStubHTTPClient(&stubHTTPClient{})
 	c.SetCookies([]*http.Cookie{{Name: "remember", Value: "initial"}})
 
@@ -666,7 +609,7 @@ func TestClientConcurrentCookieAccessIsRaceFree(t *testing.T) {
 			defer wg.Done()
 			<-start
 			for j := 0; j < 100; j++ {
-				if _, err := c.doRequestRawOnce(ctx, http.MethodGet, c.baseURL, "/ok", "", nil); err != nil {
+				if _, err := c.doRequestRawOnce(ctx, http.MethodGet, c.BaseURL(), "/ok", "", nil); err != nil {
 					t.Errorf("request failed: %v", err)
 					return
 				}
@@ -768,11 +711,11 @@ func initClientTestLogger(t *testing.T) {
 	t.Cleanup(logger.Sync)
 }
 
-func newSessionTestClient(t *testing.T, baseURL string) *Client {
+func newSessionTestClient(t *testing.T, baseURLs ...string) *Client {
 	t.Helper()
 
 	return &Client{
-		baseURL:    strings.TrimRight(baseURL, "/"),
+		domains:    NewDomainPool(baseURLs),
 		cookieFile: t.TempDir() + "/session.json",
 	}
 }

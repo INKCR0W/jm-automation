@@ -6,7 +6,7 @@ import (
 	"errors"
 	"os"
 	"path/filepath"
-	"reflect"
+	"slices"
 	"testing"
 	"testing/synctest"
 	"time"
@@ -18,7 +18,7 @@ import (
 	"github.com/robfig/cron/v3"
 )
 
-func TestGetOrCreateClientLoadsCookiesAfterBaseURLsAreSet(t *testing.T) {
+func TestGetOrCreateClientLoadsCookiesOfEveryCandidate(t *testing.T) {
 	if err := logger.Init(config.LogConfig{Level: "error"}); err != nil {
 		t.Fatalf("init logger failed: %v", err)
 	}
@@ -65,10 +65,10 @@ func TestGetOrCreateClientLoadsCookiesAfterBaseURLsAreSet(t *testing.T) {
 			},
 		},
 		clientMap: make(map[string]*client.Client),
-		baseURLs: []string{
+		domains: client.NewDomainPool([]string{
 			"https://primary.example.test",
 			"https://fallback.example.test",
-		},
+		}),
 	}
 
 	c, err := s.getOrCreateClient("tester")
@@ -82,61 +82,6 @@ func TestGetOrCreateClientLoadsCookiesAfterBaseURLsAreSet(t *testing.T) {
 	}
 	if cookies[0].Name != "remember" || cookies[0].Value != "fallback-token" {
 		t.Fatalf("cookie = %s=%s, want remember=fallback-token", cookies[0].Name, cookies[0].Value)
-	}
-}
-
-func TestUniqueBaseURLsNormalizesAndDeduplicates(t *testing.T) {
-	tests := []struct {
-		name   string
-		values []string
-		want   []string
-	}{
-		{
-			name: "filters empty values",
-			values: []string{
-				"",
-				"   ",
-				"https://api.example.test",
-			},
-			want: []string{"https://api.example.test"},
-		},
-		{
-			name: "deduplicates after trimming whitespace and trailing slash",
-			values: []string{
-				" https://api.example.test/ ",
-				"https://api.example.test",
-				"https://fallback.example.test///",
-			},
-			want: []string{
-				"https://api.example.test",
-				"https://fallback.example.test",
-			},
-		},
-		{
-			name: "falls back to default base url when all values are empty",
-			values: []string{
-				"",
-				"   ",
-				"////",
-			},
-			want: []string{api.DefaultBaseURL},
-		},
-		{
-			name: "keeps invalid values for backward compatibility",
-			values: []string{
-				" not-a-url/ ",
-			},
-			want: []string{"not-a-url"},
-		},
-	}
-
-	for _, tt := range tests {
-		t.Run(tt.name, func(t *testing.T) {
-			got := uniqueBaseURLs(tt.values)
-			if !reflect.DeepEqual(got, tt.want) {
-				t.Fatalf("uniqueBaseURLs() = %#v, want %#v", got, tt.want)
-			}
-		})
 	}
 }
 
@@ -206,7 +151,7 @@ func TestRefreshBaseURLsUpdatesExistingClients(t *testing.T) {
 			Server: config.ServerConfig{BaseURL: "https://configured.example.net", Timeout: 5},
 		},
 		clientMap: make(map[string]*client.Client),
-		baseURLs:  []string{"https://stale.example.net"},
+		domains:   client.NewDomainPool([]string{"https://stale.example.net"}),
 		resolveBaseURLs: func(_ context.Context, configuredBaseURL string) api.Resolution {
 			if configuredBaseURL != "https://configured.example.net" {
 				t.Errorf("configuredBaseURL = %q, want the value from config", configuredBaseURL)
@@ -233,9 +178,6 @@ func TestRefreshBaseURLsUpdatesExistingClients(t *testing.T) {
 	if got := c.BaseURL(); got != "https://fresh.example.net" {
 		t.Fatalf("client base URL = %q, want https://fresh.example.net", got)
 	}
-	if got := s.baseURLs[0]; got != "https://fresh.example.net" {
-		t.Fatalf("scheduler primary = %q, want https://fresh.example.net", got)
-	}
 }
 
 func TestRefreshBaseURLsKeepsPreviousWhenUnchanged(t *testing.T) {
@@ -243,7 +185,7 @@ func TestRefreshBaseURLsKeepsPreviousWhenUnchanged(t *testing.T) {
 	s := &Scheduler{
 		config:    &config.Config{Server: config.ServerConfig{Timeout: 5}},
 		clientMap: make(map[string]*client.Client),
-		baseURLs:  []string{"https://a.example.net", "https://b.example.net"},
+		domains:   client.NewDomainPool([]string{"https://a.example.net", "https://b.example.net"}),
 		resolveBaseURLs: func(_ context.Context, _ string) api.Resolution {
 			calls++
 			return api.Resolution{
@@ -258,8 +200,8 @@ func TestRefreshBaseURLsKeepsPreviousWhenUnchanged(t *testing.T) {
 	if calls != 1 {
 		t.Fatalf("resolve calls = %d, want 1", calls)
 	}
-	if len(s.baseURLs) != 2 || s.baseURLs[0] != "https://a.example.net" {
-		t.Fatalf("baseURLs = %v, want unchanged", s.baseURLs)
+	if got, want := s.domains.Snapshot(), []string{"https://a.example.net", "https://b.example.net"}; !slices.Equal(got, want) {
+		t.Fatalf("domains = %v, want %v unchanged", got, want)
 	}
 }
 
@@ -269,7 +211,7 @@ func TestRefreshBaseURLsKeepsPreviousOnDegradedResolution(t *testing.T) {
 		lifetime:  t.Context(),
 		config:    &config.Config{Server: config.ServerConfig{Timeout: 5}},
 		clientMap: make(map[string]*client.Client),
-		baseURLs:  previous,
+		domains:   client.NewDomainPool(previous),
 		resolveBaseURLs: func(_ context.Context, _ string) api.Resolution {
 			return api.Resolution{BaseURLs: []string{"https://builtin.example.net"}}
 		},
@@ -283,11 +225,32 @@ func TestRefreshBaseURLsKeepsPreviousOnDegradedResolution(t *testing.T) {
 
 	s.refreshBaseURLs(context.Background())
 
-	if len(s.baseURLs) != 2 || s.baseURLs[0] != previous[0] {
-		t.Fatalf("baseURLs = %v, want %v unchanged", s.baseURLs, previous)
+	if got := s.domains.Snapshot(); !slices.Equal(got, previous) {
+		t.Fatalf("domains = %v, want %v unchanged", got, previous)
 	}
 	if got := c.BaseURL(); got != previous[0] {
 		t.Fatalf("client base URL = %q, want %q", got, previous[0])
+	}
+}
+
+func TestRefreshBaseURLsIgnoresCanceledResolution(t *testing.T) {
+	ctx, cancel := context.WithCancel(t.Context())
+	defer cancel()
+	previous := []string{"https://a.example.net", "https://b.example.net"}
+	s := &Scheduler{
+		config:    &config.Config{},
+		clientMap: make(map[string]*client.Client),
+		domains:   client.NewDomainPool(previous),
+		resolveBaseURLs: func(context.Context, string) api.Resolution {
+			cancel()
+			return api.Resolution{BaseURLs: []string{previous[1]}, Remote: true}
+		},
+	}
+
+	s.refreshBaseURLs(ctx)
+
+	if got := s.domains.Snapshot(); !slices.Equal(got, previous) {
+		t.Fatalf("domains = %v, want %v unchanged", got, previous)
 	}
 }
 
@@ -295,13 +258,13 @@ func TestRefreshBaseURLsIsNoOpWithoutResolver(t *testing.T) {
 	s := &Scheduler{
 		config:    &config.Config{Server: config.ServerConfig{Timeout: 5}},
 		clientMap: make(map[string]*client.Client),
-		baseURLs:  []string{"https://a.example.net"},
+		domains:   client.NewDomainPool([]string{"https://a.example.net"}),
 	}
 
 	s.refreshBaseURLs(context.Background())
 
-	if len(s.baseURLs) != 1 || s.baseURLs[0] != "https://a.example.net" {
-		t.Fatalf("baseURLs = %v, want unchanged", s.baseURLs)
+	if got := s.domains.Snapshot(); len(got) != 1 || got[0] != "https://a.example.net" {
+		t.Fatalf("domains = %v, want unchanged", got)
 	}
 }
 
@@ -394,8 +357,9 @@ func TestScheduledJobsDoNotOverlap(t *testing.T) {
 		jobStarted := make(chan struct{}, 2)
 		jobCanFinish := make(chan struct{})
 		s := &Scheduler{
-			cron:   cron.New(),
-			config: &config.Config{Scheduler: config.SchedulerConfig{Cron: "@every 1s"}},
+			cron:    cron.New(),
+			config:  &config.Config{Scheduler: config.SchedulerConfig{Cron: "@every 1s"}},
+			domains: client.NewDomainPool(nil),
 			resolveBaseURLs: func(context.Context, string) api.Resolution {
 				jobStarted <- struct{}{}
 				<-jobCanFinish

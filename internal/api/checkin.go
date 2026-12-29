@@ -42,27 +42,40 @@ func (a *CheckInAPI) GetDailyList(ctx context.Context) (*DailyListData, error) {
 
 	logger.Info("获取每日任务列表", "year", now.Year())
 
-	resp, err := a.client.PostFormWithToken(ctx, PathDailyList, formData, ts, AppVersion)
+	var dailyList *DailyListData
+	_, err := a.client.PostFormWithToken(ctx, PathDailyList, formData, ts, AppVersion, func(resp *client.Response) error {
+		plaintext, err := a.client.DecryptResponse(resp, ts)
+		if err != nil {
+			return err
+		}
+		dailyList, err = parseDailyList(plaintext)
+		return err
+	})
 	if err != nil {
 		return nil, fmt.Errorf("获取任务列表失败: %w", err)
 	}
 
-	plaintext, err := a.client.DecryptResponse(resp, ts)
-	if err != nil {
-		return nil, fmt.Errorf("解密任务列表失败: %w", err)
-	}
+	logger.Info("获取任务列表成功", "count", len(dailyList.List))
 
+	return dailyList, nil
+}
+
+func parseDailyList(plaintext string) (*DailyListData, error) {
 	var dailyList DailyListData
 	if err := json.Unmarshal([]byte(plaintext), &dailyList); err != nil {
 		return nil, fmt.Errorf("解析任务列表失败: %w", err)
 	}
-
-	a.client.ConfirmBaseURL(ctx, resp)
-	logger.Info("获取任务列表成功", "count", len(dailyList.List))
-
+	// 上游没有任务时不返回 data，空列表和缺少 list 一样不可信，要继续问其他域名
+	if len(dailyList.List) == 0 {
+		return nil, fmt.Errorf("任务列表响应中没有任务")
+	}
+	if dailyList.List[len(dailyList.List)-1].ID == "" {
+		return nil, fmt.Errorf("最后一个任务没有 ID，无法用来签到")
+	}
 	return &dailyList, nil
 }
 
+// DailyCheckIn 只在签到成功时返回结果，其中没见过的 msg 按成功处理，除非 success 写明 false
 func (a *CheckInAPI) DailyCheckIn(ctx context.Context, dailyID string) (*DailyChkData, error) {
 	ts := time.Now().UnixMilli()
 
@@ -73,55 +86,64 @@ func (a *CheckInAPI) DailyCheckIn(ctx context.Context, dailyID string) (*DailyCh
 
 	logger.Info("执行签到", "user_id", a.userID, "daily_id", dailyID)
 
-	resp, err := a.client.PostFormWithToken(ctx, PathDailyChk, formData, ts, AppVersion)
+	var result *DailyChkData
+	_, err := a.client.PostFormWithToken(ctx, PathDailyChk, formData, ts, AppVersion, func(resp *client.Response) error {
+		plaintext, err := a.client.DecryptResponse(resp, ts)
+		if err != nil {
+			return err
+		}
+		result, err = parseDailyCheckInResponse(plaintext)
+		if err == nil && !result.Success {
+			return fmt.Errorf("签到未成功: %w", &client.RejectionError{StatusCode: resp.StatusCode, Code: client.CodeSuccess, Message: result.Message})
+		}
+		return err
+	})
 	if err != nil {
 		return nil, fmt.Errorf("签到请求失败: %w", err)
 	}
-
-	plaintext, err := a.client.DecryptResponse(resp, ts)
-	if err != nil {
-		return nil, fmt.Errorf("解密签到响应失败: %w", err)
-	}
-
-	result, err := parseDailyCheckInResponse(plaintext)
-	if err == nil && result.Success {
-		a.client.ConfirmBaseURL(ctx, resp)
-	}
-	return result, err
+	return result, nil
 }
 
 func parseDailyCheckInResponse(plaintext string) (*DailyChkData, error) {
-	var chkData DailyChkData
-	if err := json.Unmarshal([]byte(plaintext), &chkData); err != nil {
+	var result struct {
+		Success *bool  `json:"success"` // 不一定有，要区分没有写和写了 false
+		Message string `json:"message"`
+		Msg     string `json:"msg"`
+	}
+	if err := json.Unmarshal([]byte(plaintext), &result); err != nil {
 		return nil, fmt.Errorf("解析签到结果失败: %w (原始数据: %s)", err, plaintext)
 	}
+	isSuccess := result.Success != nil && *result.Success
 
 	// 没有签上时上游也可能返回空结果而不是报错，不能当成签到成功
-	if chkData == (DailyChkData{}) {
+	if !isSuccess && result.Message == "" && result.Msg == "" {
 		return nil, fmt.Errorf("签到结果没有内容 (原始数据: %s)", plaintext)
 	}
 
-	if chkData.Msg != "" {
+	if result.Msg != "" {
 		switch {
-		case isAlreadyCheckedIn(chkData.Msg):
+		case isAlreadyCheckedIn(result.Msg):
 			logger.Info("今天已经签到过了")
-		case isCheckInReward(chkData.Msg):
-			logger.Info("签到成功", "result", chkData.Msg)
+		case isCheckInReward(result.Msg):
+			logger.Info("签到成功", "result", result.Msg)
+		case result.Success != nil && !isSuccess:
+			logger.Warn("签到失败", "message", result.Msg)
+			return &DailyChkData{Message: result.Msg, Msg: result.Msg}, nil
 		default:
-			// 上游没有给出错误码，仍按成功处理，留下警告便于发现新的失败提示
-			logger.Warn("签到返回了未知提示，按成功处理", "result", chkData.Msg)
+			// 上游没有写明失败，仍按成功处理，留下警告便于发现新的失败提示
+			logger.Warn("签到返回了未知提示，按成功处理", "result", result.Msg)
 		}
-		return &DailyChkData{Success: true, Message: chkData.Msg, Msg: chkData.Msg}, nil
+		return &DailyChkData{Success: true, Message: result.Msg, Msg: result.Msg}, nil
 	}
 
 	// 兼容其他可能的响应格式
-	if chkData.Success {
-		logger.Info("签到成功", "message", chkData.Message)
+	if isSuccess {
+		logger.Info("签到成功", "message", result.Message)
 	} else {
-		logger.Warn("签到失败", "message", chkData.Message)
+		logger.Warn("签到失败", "message", result.Message)
 	}
 
-	return &chkData, nil
+	return &DailyChkData{Success: isSuccess, Message: result.Message}, nil
 }
 
 // 上游的提示有简体和繁体两种
@@ -163,16 +185,7 @@ func (a *CheckInAPI) PerformCheckIn(ctx context.Context) error {
 		return fmt.Errorf("获取任务列表失败（已重试%d次）: %w", maxRetries, err)
 	}
 
-	if len(dailyList.List) == 0 {
-		logger.Info("没有可用的签到任务")
-		return nil
-	}
-
 	lastTask := dailyList.List[len(dailyList.List)-1]
-
-	if lastTask.ID == "" {
-		return fmt.Errorf("任务ID为空，无法执行签到")
-	}
 
 	logger.Info("准备签到", "task_id", lastTask.ID, "year", lastTask.Year, "month", lastTask.Month)
 
@@ -181,11 +194,8 @@ func (a *CheckInAPI) PerformCheckIn(ctx context.Context) error {
 	}
 
 	for retryCount := 1; retryCount <= maxRetries; retryCount++ {
-		result, err := a.DailyCheckIn(ctx, lastTask.ID)
+		_, err := a.DailyCheckIn(ctx, lastTask.ID)
 		if err == nil {
-			if !result.Success {
-				return fmt.Errorf("签到未成功: %s", result.Message)
-			}
 			return nil
 		}
 		if ctxErr := ctx.Err(); ctxErr != nil {

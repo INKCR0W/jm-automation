@@ -2,9 +2,11 @@ package api
 
 import (
 	"context"
+	"errors"
 	"fmt"
 	"net/http"
 	"net/http/httptest"
+	"slices"
 	"strconv"
 	"strings"
 	"sync/atomic"
@@ -33,6 +35,7 @@ func TestDailyCheckInResponse(t *testing.T) {
 		{name: "加密数据损坏", status: http.StatusOK, body: `{"code":200,"data":"invalid!"}`, wantErr: "解密响应数据失败"},
 		{name: "非空响应", status: http.StatusOK, plaintext: `{"msg":"今天已经签到过了"}`, wantMsg: "今天已经签到过了"},
 		{name: "未知提示", status: http.StatusOK, plaintext: `{"msg":"活动维护中"}`, wantMsg: "活动维护中"},
+		{name: "写明失败但提示已签到", status: http.StatusOK, plaintext: `{"success":false,"msg":"今天已經簽到過了"}`, wantMsg: "今天已經簽到過了"},
 	}
 
 	for _, tc := range tests {
@@ -60,7 +63,7 @@ func TestDailyCheckInResponse(t *testing.T) {
 			}))
 			defer srv.Close()
 
-			c, err := client.NewEphemeral(t.Context(), srv.URL, time.Second)
+			c, err := client.NewEphemeral(t.Context(), client.NewDomainPool([]string{srv.URL}), time.Second)
 			if err != nil {
 				t.Fatal(err)
 			}
@@ -107,13 +110,13 @@ func TestGetDailyListUsesYearOfConfiguredLocation(t *testing.T) {
 		}
 		gotYear = r.PostFormValue("data")
 		ts, _, _ := strings.Cut(r.Header.Get("tokenparam"), ",")
-		data := encryptECB(t, []byte(`{"list":[]}`), []byte(crypto.MD5Hex(ts+crypto.AppDataSecret)))
+		data := encryptECB(t, []byte(`{"list":[{"id":"task"}]}`), []byte(crypto.MD5Hex(ts+crypto.AppDataSecret)))
 		w.Header().Set("Content-Type", "application/json")
 		_, _ = fmt.Fprintf(w, `{"code":200,"data":%q}`, data)
 	}))
 	defer srv.Close()
 
-	c, err := client.NewEphemeral(t.Context(), srv.URL, time.Second)
+	c, err := client.NewEphemeral(t.Context(), client.NewDomainPool([]string{srv.URL}), time.Second)
 	if err != nil {
 		t.Fatal(err)
 	}
@@ -156,7 +159,7 @@ func TestPerformCheckInRetriesResponseWithoutData(t *testing.T) {
 	srv.Config.SetKeepAlivesEnabled(false)
 
 	synctest.Test(t, func(t *testing.T) {
-		c, err := client.NewEphemeral(t.Context(), srv.URL, time.Second)
+		c, err := client.NewEphemeral(t.Context(), client.NewDomainPool([]string{srv.URL}), time.Second)
 		if err != nil {
 			t.Fatal(err)
 		}
@@ -167,4 +170,121 @@ func TestPerformCheckInRetriesResponseWithoutData(t *testing.T) {
 	if got := checkIns.Load(); got != 2 {
 		t.Errorf("check-in requests = %d, want 2", got)
 	}
+}
+
+func TestCheckInRequestsMoveOnFromInvalidResponse(t *testing.T) {
+	getList := func(ctx context.Context, a *CheckInAPI) error {
+		list, err := a.GetDailyList(ctx)
+		if err == nil && (len(list.List) != 1 || list.List[0].ID != "current-task") {
+			return fmt.Errorf("daily list = %+v, want the valid one", list)
+		}
+		return err
+	}
+	checkIn := func(ctx context.Context, a *CheckInAPI) error {
+		result, err := a.DailyCheckIn(ctx, "current-task")
+		if err == nil && !result.Success {
+			return fmt.Errorf("check-in result = %+v, want success", result)
+		}
+		return err
+	}
+	for _, tc := range []struct {
+		name      string
+		path      string
+		call      func(context.Context, *CheckInAPI) error
+		status    int
+		body      string
+		plaintext string
+	}{
+		{name: "list without data", path: PathDailyList, call: getList, status: http.StatusOK, body: `{"code":200,"data":""}`},
+		{name: "list with unexpected plaintext", path: PathDailyList, call: getList, status: http.StatusOK, plaintext: `["not a task list"]`},
+		{name: "list with another type", path: PathDailyList, call: getList, status: http.StatusOK, plaintext: `{"list":"none"}`},
+		{name: "list field missing", path: PathDailyList, call: getList, status: http.StatusOK, plaintext: `{}`},
+		{name: "list field null", path: PathDailyList, call: getList, status: http.StatusOK, plaintext: `{"list":null}`},
+		{name: "list plaintext null", path: PathDailyList, call: getList, status: http.StatusOK, plaintext: `null`},
+		{name: "empty list", path: PathDailyList, call: getList, status: http.StatusOK, plaintext: `{"list":[]}`},
+		{name: "last task without an ID", path: PathDailyList, call: getList, status: http.StatusOK, plaintext: `{"list":[{"id":"task"},{"month":"1"}]}`},
+		{name: "check-in with a failure text", path: PathDailyChk, call: checkIn, status: http.StatusOK, plaintext: `{"success":false,"msg":"签到失败"}`},
+		{name: "check-in reported as unsuccessful", path: PathDailyChk, call: checkIn, status: http.StatusOK, plaintext: `{"success":false,"message":"closed"}`},
+		{name: "check-in without data", path: PathDailyChk, call: checkIn, status: http.StatusOK, body: `{"code":200,"data":""}`},
+		{name: "check-in with an empty result", path: PathDailyChk, call: checkIn, status: http.StatusOK, plaintext: `{}`},
+		{name: "check-in plaintext null", path: PathDailyChk, call: checkIn, status: http.StatusOK, plaintext: `null`},
+		{name: "check-in answered with plain text", path: PathDailyChk, call: checkIn, status: 530, body: "error code: 1016"},
+		{name: "check-in with unexpected plaintext", path: PathDailyChk, call: checkIn, status: http.StatusOK, plaintext: `["not a result"]`},
+	} {
+		t.Run(tc.name, func(t *testing.T) {
+			var requests requestRecorder
+			first := requests.start(t, "first", func(w http.ResponseWriter, r *http.Request) {
+				if tc.plaintext != "" {
+					writeEncryptedRoutingResponse(t, w, r, tc.plaintext)
+					return
+				}
+				w.WriteHeader(tc.status)
+				writeRoutingResponse(t, w, tc.body)
+			})
+			second := requests.start(t, "second", func(w http.ResponseWriter, r *http.Request) {
+				if r.URL.Path == PathDailyList {
+					writeEncryptedRoutingResponse(t, w, r, `{"list":[{"id":"current-task"}]}`)
+					return
+				}
+				writeEncryptedRoutingResponse(t, w, r, `{"msg":"Jcoin:10 EXP:10"}`)
+			})
+
+			if err := tc.call(t.Context(), NewCheckInAPI(newRoutingTestClient(t, first, second), "test-user", time.UTC)); err != nil {
+				t.Fatal(err)
+			}
+			requests.assert(t, "first "+tc.path, "second "+tc.path)
+
+			requests = requestRecorder{}
+			err := tc.call(t.Context(), NewCheckInAPI(newRoutingTestClient(t, first), "test-user", time.UTC))
+			if err == nil {
+				t.Fatal("invalid response was accepted when no other domain is available")
+			}
+			requests.assert(t, "first "+tc.path)
+		})
+	}
+}
+
+func TestUnsuccessfulCheckInStopsAfterTwoDomains(t *testing.T) {
+	var requests requestRecorder
+	unsuccessful := func(w http.ResponseWriter, r *http.Request) {
+		writeEncryptedRoutingResponse(t, w, r, `{"success":false,"message":"closed"}`)
+	}
+	first, second, untried := requests.start(t, "first", unsuccessful), requests.start(t, "second", unsuccessful), requests.start(t, "untried", unsuccessful)
+	c := newRoutingTestClient(t, first, second, untried)
+
+	_, err := NewCheckInAPI(c, "test-user", time.UTC).DailyCheckIn(t.Context(), "task")
+	var rejection *client.RejectionError
+	if !errors.As(err, &rejection) || rejection.Message != "closed" || !strings.Contains(err.Error(), "没有给出成功结果") {
+		t.Fatalf("error = %v, want a rejection with the upstream message", err)
+	}
+	requests.assert(t, "first "+PathDailyChk, "second "+PathDailyChk)
+	if c.BaseURL() != first {
+		t.Fatalf("preferred domain = %s, want it unchanged", c.BaseURL())
+	}
+}
+
+func TestPerformCheckInRetriesThreeTimesWhenEveryDomainFails(t *testing.T) {
+	var requests requestRecorder
+	fail := func(w http.ResponseWriter, _ *http.Request) {
+		w.WriteHeader(530)
+		writeRoutingResponse(t, w, "error code: 1016")
+	}
+	first, second := requests.start(t, "first", fail), requests.start(t, "second", fail)
+	synctest.Test(t, func(t *testing.T) {
+		start := time.Now()
+		err := NewCheckInAPI(newRoutingTestClient(t, first, second), "test-user", time.UTC).PerformCheckIn(t.Context())
+		if err == nil {
+			t.Fatal("check-in succeeded without a valid response")
+		}
+		for _, want := range []string{"已重试3次", "2 个 API 域名", second, "status=530"} {
+			if !strings.Contains(err.Error(), want) {
+				t.Errorf("error = %q, want it to mention %q", err, want)
+			}
+		}
+		if elapsed := time.Since(start); elapsed != 15*time.Second {
+			t.Errorf("retries took %v, want 15s of backoff", elapsed)
+		}
+	})
+	list := []string{"first " + PathDailyList, "second " + PathDailyList}
+	requests.assert(t, slices.Repeat(list, 3)...)
 }

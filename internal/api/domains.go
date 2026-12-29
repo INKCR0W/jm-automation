@@ -10,6 +10,7 @@ import (
 	"net/netip"
 	"net/url"
 	"regexp"
+	"slices"
 	"strconv"
 	"strings"
 	"time"
@@ -48,19 +49,10 @@ const maxProbedCandidates = 5
 type Resolution struct {
 	BaseURLs []string
 	Remote   bool // 远程配置是不是真取到了
-	Live     bool // 有没有域名探活通过
+	Live     bool // 有没有域名探活通过，有的话它排在 BaseURLs 第一位
 }
 
-// Degraded 表示本轮没有探活成功的候选
-func (r Resolution) Degraded() bool {
-	return !r.Live
-}
-
-// 配置里的域名也要探活，域名不定期下线，失效的钉在第一位会让每个请求先白等一次超时
-func ResolveBaseURLs(ctx context.Context, configuredBaseURL string) []string {
-	return Resolve(ctx, configuredBaseURL).BaseURLs
-}
-
+// 配置里的域名也要探活，域名不定期下线，失效的排在第一位会让第一次请求白等一次超时
 func Resolve(ctx context.Context, configuredBaseURL string) Resolution {
 	dynamic, remote := resolveDynamicBaseURLs(ctx)
 
@@ -119,9 +111,9 @@ func decodeHostConfig(raw string) ([]string, error) {
 	return urls, nil
 }
 
-// 探挂的要丢到没试过的后面，否则主域名开始返回 HTML 时，回退会先去撞这些已知的死域名
-// 每个白等一次超时，等于把当初要修的卡顿绕回来了
+// 域名池为空时会直接采用这里返回的顺序，所以探挂的排到没试过的后面，免得逐个等超时
 func promoteLiveBaseURL(ctx context.Context, candidates []string) ([]string, bool) {
+	probed := min(len(candidates), maxProbedCandidates)
 	for i, baseURL := range candidates {
 		if ctx.Err() != nil {
 			return candidates, false
@@ -153,8 +145,8 @@ func promoteLiveBaseURL(ctx context.Context, candidates []string) ([]string, boo
 		return promoted, true
 	}
 
-	logger.Warn("所有 API 域名探活失败，保持原有候选顺序", "count", len(candidates))
-	return candidates, false
+	logger.Warn("探活过的 API 域名都失败", "probed", probed, "count", len(candidates))
+	return slices.Concat(candidates[probed:], candidates[:probed]), false
 }
 
 // 这个接口签名跟业务接口不一样：时间戳用秒，token 用 AppDataSecret 而不是版本号
@@ -165,28 +157,25 @@ func probeSetting(ctx context.Context, baseURL string) error {
 	probeCtx, cancel := context.WithTimeout(ctx, settingProbeTimeout)
 	defer cancel()
 
-	probeClient, err := client.NewEphemeral(probeCtx, baseURL, settingProbeTimeout)
+	probeClient, err := client.NewEphemeral(probeCtx, client.NewDomainPool([]string{baseURL}), settingProbeTimeout)
 	if err != nil {
 		return err
 	}
 
 	path := fmt.Sprintf("%s?app_img_shunt=1&t=%d", PathSetting, tsSec)
-	resp, err := probeClient.Get(probeCtx, path, map[string]string{
+	_, err = probeClient.Get(probeCtx, path, map[string]string{
 		"token":      token,
 		"tokenparam": tokenparam,
+	}, func(resp *client.Response) error {
+		if resp.StatusCode < 200 || resp.StatusCode >= 300 {
+			return fmt.Errorf("status=%d", resp.StatusCode)
+		}
+		if _, decryptErr := probeClient.DecryptResponse(resp, tsSec); decryptErr != nil {
+			return fmt.Errorf("解析探活响应失败: %w", decryptErr)
+		}
+		return nil
 	})
-	if err != nil {
-		return err
-	}
-	if resp.StatusCode < 200 || resp.StatusCode >= 300 {
-		return fmt.Errorf("status=%d", resp.StatusCode)
-	}
-
-	if _, err := probeClient.DecryptResponse(resp, tsSec); err != nil {
-		return fmt.Errorf("解析探活响应失败: %w", err)
-	}
-
-	return nil
+	return err
 }
 
 func fetchHostConfig(ctx context.Context) ([]string, error) {
@@ -237,7 +226,7 @@ func fetchHostConfig(ctx context.Context) ([]string, error) {
 }
 
 func fallbackBaseURLs() []string {
-	urls := []string{DefaultBaseURL}
+	urls := make([]string, 0, len(DomainAPIList))
 	for _, domain := range DomainAPIList {
 		if u := normalizeBaseURL(domain); u != "" {
 			urls = append(urls, u)

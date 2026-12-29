@@ -3,7 +3,9 @@ package api
 import (
 	"context"
 	"encoding/json"
+	"errors"
 	"fmt"
+	"net/http"
 	"net/url"
 	"time"
 
@@ -52,23 +54,35 @@ func (a *AuthAPI) tryUseCachedSession(ctx context.Context) (*LoginData, bool) {
 
 	// 尝试调用一个需要登录的轻量级接口来验证登录状态。
 	ts := time.Now().UnixMilli()
-	resp, err := a.client.GetWithToken(ctx, "/favorite?page=1&folder_id=0&o=mr", ts, AppVersion)
-	if err == nil && resp.StatusCode == 200 {
-		if _, err := a.client.DecryptResponse(resp, ts); err == nil {
-			a.client.ConfirmBaseURL(ctx, resp)
-			a.avs = a.client.CookieValue(resp.RequestURL, "AVS")
-			a.userID = cachedUserID
-			logger.Info("使用已保存的登录状态成功", "uid", cachedUserID, "username", cachedUsername)
-
-			return &LoginData{
-				UID:      cachedUserID,
-				Username: cachedUsername,
-			}, true
+	var rejection *client.RejectionError
+	resp, err := a.client.GetWithToken(ctx, "/favorite?page=1&folder_id=0&o=mr", ts, AppVersion, func(resp *client.Response) error {
+		_, err := a.client.DecryptResponse(resp, ts)
+		if err != nil {
+			errors.As(err, &rejection)
+			return err
 		}
+		if resp.StatusCode != http.StatusOK {
+			return fmt.Errorf("验证登录状态返回 HTTP 错误 (status=%d)", resp.StatusCode)
+		}
+		return nil
+	})
+	// 拒绝和接受都可能是域名误报，误信拒绝时重新登录通常就能恢复，误信接受会让后面的请求都失败
+	if err == nil && rejection != nil {
+		err = rejection
+	}
+	if err != nil {
+		logger.Info("已保存的登录状态无效，重新登录", "error", err)
+		return nil, false
 	}
 
-	logger.Info("已保存的登录状态无效，重新登录")
-	return nil, false
+	a.avs = a.client.CookieValue(resp.RequestURL, "AVS")
+	a.userID = cachedUserID
+	logger.Info("使用已保存的登录状态成功", "uid", cachedUserID, "username", cachedUsername)
+
+	return &LoginData{
+		UID:      cachedUserID,
+		Username: cachedUsername,
+	}, true
 }
 
 func (a *AuthAPI) loginWithCredentials(ctx context.Context, username, password string) (*LoginData, error) {
@@ -87,22 +101,19 @@ func (a *AuthAPI) loginWithCredentials(ctx context.Context, username, password s
 
 	logger.Info("开始登录", "username", username)
 
-	resp, err := a.client.PostFormWithToken(ctx, PathLogin, formData, ts, AppVersion)
+	var loginData LoginData
+	resp, err := a.client.PostFormWithToken(ctx, PathLogin, formData, ts, AppVersion, func(resp *client.Response) error {
+		plaintext, err := a.client.DecryptResponse(resp, ts)
+		if err != nil {
+			return err
+		}
+		loginData, err = parseLoginResponse(plaintext, username)
+		return err
+	})
 	if err != nil {
 		return nil, fmt.Errorf("登录请求失败: %w", err)
 	}
 
-	plaintext, err := a.client.DecryptResponse(resp, ts)
-	if err != nil {
-		return nil, fmt.Errorf("解密登录响应失败: %w", err)
-	}
-
-	loginData, err := parseLoginResponse(plaintext, username)
-	if err != nil {
-		return nil, err
-	}
-
-	a.client.ConfirmBaseURL(ctx, resp)
 	a.applyLoginSession(loginData, resp.RequestURL)
 	return &loginData, nil
 }

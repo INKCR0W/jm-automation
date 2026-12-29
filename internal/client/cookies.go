@@ -257,15 +257,10 @@ func isRootAVS(cookie *http.Cookie) bool {
 }
 
 func (c *Client) isCookieMirrorLocked(origin cookieOrigin) bool {
-	if base, ok := parseBaseURL(c.baseURL); ok && cookieOriginOf(base) == origin {
-		return true
-	}
-	for _, raw := range c.baseURLs {
-		if base, ok := parseBaseURL(raw); ok && cookieOriginOf(base) == origin {
-			return true
-		}
-	}
-	return false
+	return slices.ContainsFunc(c.domains.Snapshot(), func(baseURL string) bool {
+		base, ok := parseBaseURL(baseURL)
+		return ok && cookieOriginOf(base) == origin
+	})
 }
 
 // SetLoginAVS 保存最终登录响应的 AVS，供该 origin 和配置内镜像使用
@@ -359,8 +354,7 @@ type cookieValidationPolicy struct {
 
 func (c *Client) cookieValidationPolicy() cookieValidationPolicy {
 	var policy cookieValidationPolicy
-	baseURLs, _ := c.requestBaseURLs()
-	for _, base := range baseURLs {
+	for _, base := range c.domains.Snapshot() {
 		u, ok := parseBaseURL(base)
 		if !ok {
 			continue

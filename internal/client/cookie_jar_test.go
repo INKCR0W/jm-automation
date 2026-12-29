@@ -28,7 +28,7 @@ func cookieHeaderSize(cookies []*http.Cookie) int {
 
 // 回归：旧实现无条件追加，跑久了 Cookie 头会撑爆，服务端直接回 400 HTML
 func TestAppendCookiesDoesNotGrowOnRepeatedResponses(t *testing.T) {
-	c := &Client{}
+	c := &Client{domains: NewDomainPool(nil)}
 
 	longValue := strings.Repeat("a", 218)
 	for range 500 {
@@ -49,7 +49,7 @@ func TestAppendCookiesDoesNotGrowOnRepeatedResponses(t *testing.T) {
 }
 
 func TestAppendCookiesOverwritesValueAndKeepsOrder(t *testing.T) {
-	c := &Client{}
+	c := &Client{domains: NewDomainPool(nil)}
 
 	setTestResponseCookies(t, c, "https://api.example.test/root", []*http.Cookie{
 		{Name: "ipcountry", Value: "TW"},
@@ -79,7 +79,7 @@ func TestAppendCookiesOverwritesValueAndKeepsOrder(t *testing.T) {
 // 回归：服务端下发的 AVS 带 path="/"，登录响应里自己造的不带
 // 不归一化两个会并存，上游按最后一个取值，读到旧的，登录态直接失效
 func TestAppendCookiesTreatsEmptyPathAsRoot(t *testing.T) {
-	c := &Client{}
+	c := &Client{domains: NewDomainPool(nil)}
 
 	setTestResponseCookies(t, c, "https://api.example.test/root", []*http.Cookie{{Name: "AVS", Value: "from-server", Path: "/"}})
 	setTestResponseCookies(t, c, "https://api.example.test/root", []*http.Cookie{{Name: "AVS", Value: "from-login", Path: ""}})
@@ -94,7 +94,7 @@ func TestAppendCookiesTreatsEmptyPathAsRoot(t *testing.T) {
 }
 
 func TestAppendCookiesKeepsDistinctDomainAndPath(t *testing.T) {
-	c := &Client{}
+	c := &Client{domains: NewDomainPool(nil)}
 
 	setTestResponseCookies(t, c, "https://one.example.test", []*http.Cookie{
 		{Name: "AVS", Value: "a", Path: "/"},
@@ -143,7 +143,7 @@ func TestAppendCookiesTreatsIDNDomainFormsAsOneCookie(t *testing.T) {
 }
 
 func TestResponseCookieRejectsInvalidExplicitDomain(t *testing.T) {
-	c := &Client{}
+	c := &Client{domains: NewDomainPool(nil)}
 	setTestResponseCookies(t, c, "https://api.example.test", []*http.Cookie{{Name: "AVS", Value: "host-only"}})
 
 	for _, domain := range []string{".", "bad domain", "other.example.test", ".test"} {
@@ -160,7 +160,7 @@ func TestResponseCookieRejectsInvalidExplicitDomain(t *testing.T) {
 }
 
 func TestAppendCookiesHonorsDeletion(t *testing.T) {
-	c := &Client{}
+	c := &Client{domains: NewDomainPool(nil)}
 	setTestResponseCookies(t, c, "https://api.example.test/root", []*http.Cookie{
 		{Name: "AVS", Value: "value"},
 		{Name: "theme", Value: "dark"},
@@ -175,7 +175,7 @@ func TestAppendCookiesHonorsDeletion(t *testing.T) {
 }
 
 func TestAppendCookiesKeepsPositiveMaxAgeWithPastExpires(t *testing.T) {
-	c := &Client{}
+	c := &Client{domains: NewDomainPool(nil)}
 	setTestResponseCookies(t, c, "https://api.example.test/root", []*http.Cookie{{
 		Name:    "AVS",
 		Value:   "value",
@@ -227,7 +227,7 @@ func TestCookieExpirySurvivesCacheReload(t *testing.T) {
 		t.Fatal(err)
 	}
 
-	reloaded := &Client{cookieFile: c.cookieFile, baseURL: c.baseURL}
+	reloaded := &Client{cookieFile: c.cookieFile, domains: c.domains}
 	if err := reloaded.LoadCookies(); err != nil {
 		t.Fatal(err)
 	}
@@ -241,7 +241,7 @@ func TestCookieExpirySurvivesCacheReload(t *testing.T) {
 	}
 
 	writeSessionFile(t, c.cookieFile, []CookieData{{Name: "remember", Value: "legacy", MaxAge: 1}})
-	reloaded = &Client{cookieFile: c.cookieFile, baseURL: c.baseURL}
+	reloaded = &Client{cookieFile: c.cookieFile, domains: c.domains}
 	if err := reloaded.LoadCookies(); err != nil {
 		t.Fatal(err)
 	}
@@ -254,7 +254,7 @@ func TestCookieExpirySurvivesCacheReload(t *testing.T) {
 
 func TestLoadCookiesCollapsesDuplicatePersistedCookies(t *testing.T) {
 	dir := t.TempDir()
-	c := &Client{cookieFile: dir + "/session.json"}
+	c := &Client{cookieFile: dir + "/session.json", domains: NewDomainPool(nil)}
 
 	longValue := strings.Repeat("a", 218)
 	bloated := make([]CookieData, 0, 600)
@@ -266,7 +266,7 @@ func TestLoadCookiesCollapsesDuplicatePersistedCookies(t *testing.T) {
 	}
 	writeSessionFile(t, c.cookieFile, bloated)
 
-	reloaded := &Client{cookieFile: c.cookieFile}
+	reloaded := &Client{cookieFile: c.cookieFile, domains: c.domains}
 	if err := reloaded.LoadCookies(); err != nil {
 		t.Fatalf("LoadCookies returned error: %v", err)
 	}
@@ -356,7 +356,7 @@ func setTestResponseCookies(t *testing.T, c *Client, rawURL string, cookies []*h
 
 func TestConcurrentResponseCookiesPersistLatestSnapshot(t *testing.T) {
 	c := &Client{
-		baseURL:    "https://example.test",
+		domains:    NewDomainPool([]string{"https://example.test"}),
 		cookieFile: filepath.Join(newSessionPersistenceTestDir(t), "session.json"),
 	}
 	u, err := url.Parse(c.BaseURL() + "/seed")
@@ -377,7 +377,7 @@ func TestConcurrentResponseCookiesPersistLatestSnapshot(t *testing.T) {
 	close(start)
 	workers.Wait()
 
-	reloaded := &Client{cookieFile: c.cookieFile, baseURL: c.BaseURL()}
+	reloaded := &Client{cookieFile: c.cookieFile, domains: c.domains}
 	if err := reloaded.LoadCookies(); err != nil {
 		t.Fatal(err)
 	}

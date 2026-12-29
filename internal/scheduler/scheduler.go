@@ -3,7 +3,7 @@ package scheduler
 import (
 	"context"
 	"fmt"
-	"strings"
+	"slices"
 	"sync"
 	"time"
 
@@ -22,7 +22,7 @@ type Scheduler struct {
 	location        *time.Location
 	config          *config.Config
 	clientMap       map[string]*client.Client
-	baseURLs        []string
+	domains         *client.DomainPool
 	delayGenerator  func(maxMinutes int) time.Duration
 	resolveBaseURLs func(ctx context.Context, configuredBaseURL string) api.Resolution
 	mu              sync.Mutex
@@ -39,11 +39,11 @@ func New(ctx context.Context, cfg *config.Config) (*Scheduler, error) {
 	// 创建定时任务，设置时区
 	cronInstance := cron.New(cron.WithSeconds(), cron.WithLocation(loc))
 
-	baseURLs := uniqueBaseURLs(api.Resolve(ctx, cfg.Server.BaseURL).BaseURLs)
+	domains := client.NewDomainPool(api.Resolve(ctx, cfg.Server.BaseURL).BaseURLs)
 	if err := ctx.Err(); err != nil {
 		return nil, err
 	}
-	logger.Info("API 域名候选加载完成", "count", len(baseURLs), "primary", baseURLs[0])
+	logger.Info("API 域名候选加载完成", "base_urls", domains.Snapshot())
 
 	return &Scheduler{
 		lifetime:        ctx,
@@ -51,7 +51,7 @@ func New(ctx context.Context, cfg *config.Config) (*Scheduler, error) {
 		location:        loc,
 		config:          cfg,
 		clientMap:       make(map[string]*client.Client),
-		baseURLs:        baseURLs,
+		domains:         domains,
 		delayGenerator:  randomDelayDuration,
 		resolveBaseURLs: api.Resolve,
 	}, nil
@@ -72,37 +72,33 @@ func (s *Scheduler) refreshBaseURLs(ctx context.Context) {
 	if ctx.Err() != nil {
 		return
 	}
-	if resolution.Degraded() {
-		logger.Warn("本轮无 API 域名探活成功，沿用现有候选", "remote_config", resolution.Remote)
+
+	switch {
+	case resolution.Live:
+		// 探活时已经记过日志
+	case resolution.Remote:
+		// 没探通不代表业务接口不可用，旧域名全部失效时还得靠新域名恢复
+		logger.Warn("本轮无 API 域名探活成功，按远程配置增减候选")
+	case len(s.domains.Snapshot()) == 0:
+		logger.Warn("远程域名配置未取到且无 API 域名探活成功，暂时采用未经验证的候选")
+	default:
+		logger.Warn("远程域名配置未取到且无 API 域名探活成功，沿用现有候选")
 		return
 	}
 
-	baseURLs := uniqueBaseURLs(resolution.BaseURLs)
-
-	s.mu.Lock()
-	defer s.mu.Unlock()
-
-	if equalBaseURLs(s.baseURLs, baseURLs) {
-		return
+	before := s.domains.Snapshot()
+	candidates := resolution.BaseURLs
+	if !resolution.Remote {
+		// 没取到远程配置时，不在解析结果里不代表域名已撤下
+		candidates = slices.Concat(candidates, before)
 	}
-
-	logger.Info("API 域名候选已更新", "count", len(baseURLs), "primary", baseURLs[0])
-	s.baseURLs = baseURLs
-	for _, c := range s.clientMap {
-		c.SetBaseURLs(baseURLs)
+	s.domains.Merge(candidates)
+	if resolution.Live {
+		s.domains.Promote(resolution.BaseURLs[0])
 	}
-}
-
-func equalBaseURLs(a, b []string) bool {
-	if len(a) != len(b) {
-		return false
+	if after := s.domains.Snapshot(); !slices.Equal(before, after) {
+		logger.Info("API 域名候选已更新", "base_urls", after)
 	}
-	for i := range a {
-		if a[i] != b[i] {
-			return false
-		}
-	}
-	return true
 }
 
 func (s *Scheduler) Start(ctx context.Context) error {
@@ -236,38 +232,13 @@ func (s *Scheduler) getOrCreateClient(username string) (*client.Client, error) {
 		return c, nil
 	}
 
-	c, err := client.New(s.lifetime, s.config.Server.BaseURL, s.config.Server.GetTimeout(), username)
+	c, err := client.New(s.lifetime, s.domains, s.config.Server.GetTimeout(), username)
 	if err != nil {
 		return nil, fmt.Errorf("创建客户端失败: %w", err)
-	}
-	c.SetBaseURLs(s.baseURLs)
-	if err := c.LoadCookies(); err != nil {
-		logger.Debug("使用完整域名候选重新加载 cookies 失败", "username", username, "error", err)
 	}
 
 	s.clientMap[username] = c
 	logger.Info("为账号创建新的客户端实例", "username", username)
 
 	return c, nil
-}
-
-func uniqueBaseURLs(values []string) []string {
-	seen := make(map[string]struct{}, len(values))
-	out := make([]string, 0, len(values))
-	for _, value := range values {
-		// 这里只做兼容性规范化，不拒绝非法 URL；配置校验如需收紧，应单独改造 New 的错误返回契约。
-		value = strings.TrimRight(strings.TrimSpace(value), "/")
-		if value == "" {
-			continue
-		}
-		if _, ok := seen[value]; ok {
-			continue
-		}
-		seen[value] = struct{}{}
-		out = append(out, value)
-	}
-	if len(out) == 0 {
-		out = []string{api.DefaultBaseURL}
-	}
-	return out
 }

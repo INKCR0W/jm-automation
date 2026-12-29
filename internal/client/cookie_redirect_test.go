@@ -28,8 +28,7 @@ func TestRedirectSuppressionUsesEffectivePortAndScheme(t *testing.T) {
 		{name: "unrelated configured mirror", source: "https://api.example.test", target: "https://mirror.example.net"},
 	} {
 		t.Run(tc.name, func(t *testing.T) {
-			c := &Client{}
-			c.SetBaseURLs([]string{tc.source, tc.target})
+			c := &Client{domains: NewDomainPool([]string{tc.source, tc.target})}
 			c.SetLoginAVS(nil, "mirror")
 			c.httpClient = &http.Client{
 				Jar:           sessionCookieJar{c},
@@ -52,7 +51,7 @@ func TestRedirectSuppressionUsesEffectivePortAndScheme(t *testing.T) {
 				}),
 			}
 
-			resp, err := c.Get(context.Background(), "/start", nil)
+			resp, err := c.Get(context.Background(), "/start", nil, acceptAny)
 			if err != nil {
 				t.Fatal(err)
 			}
@@ -70,7 +69,7 @@ func TestRedirectSuppressionUsesEffectivePortAndScheme(t *testing.T) {
 func TestTrustedSubdomainRedirectUsesTargetCookiesWithoutInitialCookie(t *testing.T) {
 	const base = "https://example.test"
 	const target = "https://api.example.test"
-	c := &Client{baseURL: base}
+	c := &Client{domains: NewDomainPool([]string{base})}
 	setTestResponseCookies(t, c, target+"/private/login", []*http.Cookie{
 		{Name: "child", Value: "token", Secure: true},
 	})
@@ -95,7 +94,7 @@ func TestTrustedSubdomainRedirectUsesTargetCookiesWithoutInitialCookie(t *testin
 			}
 		}),
 	}
-	resp, err := c.Get(context.Background(), "/start", nil)
+	resp, err := c.Get(context.Background(), "/start", nil, acceptAny)
 	if err != nil {
 		t.Fatal(err)
 	}
@@ -131,14 +130,14 @@ func TestRedirectCookiesUseEachResponseURLForDefaultPath(t *testing.T) {
 	}))
 	t.Cleanup(server.Close)
 
-	c, err := NewEphemeral(t.Context(), server.URL, 2*time.Second)
+	c, err := NewEphemeral(t.Context(), NewDomainPool([]string{server.URL}), 2*time.Second)
 	if err != nil {
 		t.Fatal(err)
 	}
 	c.cookieFile = t.TempDir() + "/session.json"
 	request := func(path string) string {
 		t.Helper()
-		resp, requestErr := c.Get(context.Background(), path, nil)
+		resp, requestErr := c.Get(context.Background(), path, nil, acceptAny)
 		if requestErr != nil {
 			t.Fatal(requestErr)
 		}
@@ -157,7 +156,7 @@ func TestRedirectCookiesUseEachResponseURLForDefaultPath(t *testing.T) {
 	request("/account/clear")
 	request("/session/clear")
 
-	reloaded := &Client{cookieFile: c.cookieFile, baseURL: c.BaseURL()}
+	reloaded := &Client{cookieFile: c.cookieFile, domains: c.domains}
 	if err := reloaded.LoadCookies(); err != nil {
 		t.Fatal(err)
 	}
@@ -168,9 +167,7 @@ func TestCookieScopesSurviveReloadAndMirrorChange(t *testing.T) {
 	const primary = "https://one.example.test"
 	const backup = "https://two.example.test"
 	const third = "https://third.example.test"
-	configured := []string{primary, backup}
-	c := newSessionTestClient(t, primary)
-	c.SetBaseURLs(configured)
+	c := newSessionTestClient(t, primary, backup)
 	c.SetLoginAVS(nil, "mirror")
 	setTestResponseCookies(t, c, primary+"/login", []*http.Cookie{
 		{Name: "AVS", Value: "primary"},
@@ -181,8 +178,7 @@ func TestCookieScopesSurviveReloadAndMirrorChange(t *testing.T) {
 		{Name: "remember", Value: "backup"},
 	})
 
-	reloaded := &Client{cookieFile: c.cookieFile}
-	reloaded.SetBaseURLs(configured)
+	reloaded := &Client{cookieFile: c.cookieFile, domains: c.domains}
 	if err := reloaded.LoadCookies(); err != nil {
 		t.Fatal(err)
 	}
@@ -207,7 +203,7 @@ func TestCookieScopesSurviveReloadAndMirrorChange(t *testing.T) {
 	assertHeader("https://child.one.example.test/page", "domain=shared")
 	assertHeader("https://two.example.test:8443/public", "domain=shared")
 
-	reloaded.SetBaseURLs([]string{third})
+	reloaded.domains.Merge([]string{third})
 	assertHeader(backup+"/nested/page", "remember=backup; domain=shared")
 	assertHeader(third+"/public", "AVS=mirror; domain=shared")
 }
@@ -248,7 +244,7 @@ func TestResponseCookieClearsMirrorAVS(t *testing.T) {
 			}))
 			t.Cleanup(server.Close)
 
-			c, err := NewEphemeral(t.Context(), server.URL, 2*time.Second)
+			c, err := NewEphemeral(t.Context(), NewDomainPool([]string{server.URL}), 2*time.Second)
 			if err != nil {
 				t.Fatal(err)
 			}
@@ -256,7 +252,7 @@ func TestResponseCookieClearsMirrorAVS(t *testing.T) {
 			c.SetLoginAVS(nil, "legacy")
 			request := func(path string) string {
 				t.Helper()
-				resp, requestErr := c.Get(context.Background(), path, nil)
+				resp, requestErr := c.Get(context.Background(), path, nil, acceptAny)
 				if requestErr != nil {
 					t.Fatal(requestErr)
 				}
@@ -277,7 +273,7 @@ func TestResponseCookieClearsMirrorAVS(t *testing.T) {
 				t.Fatalf("Cookie after valid deletion = %q, want empty", got)
 			}
 
-			reloaded := &Client{cookieFile: c.cookieFile, baseURL: server.URL}
+			reloaded := &Client{cookieFile: c.cookieFile, domains: c.domains}
 			if err := reloaded.LoadCookies(); err != nil {
 				t.Fatal(err)
 			}
@@ -289,7 +285,7 @@ func TestResponseCookieClearsMirrorAVS(t *testing.T) {
 func TestLoginAVSUpdatesOnlyTheFinalResponseHost(t *testing.T) {
 	const base = "https://example.test"
 	const child = "https://api.example.test"
-	c := &Client{baseURL: base}
+	c := &Client{domains: NewDomainPool([]string{base})}
 	setTestResponseCookies(t, c, base+"/seed", []*http.Cookie{{Name: "AVS", Value: "parent"}})
 	setTestResponseCookies(t, c, child+"/seed", []*http.Cookie{{Name: "AVS", Value: "child"}})
 	c.httpClient = &http.Client{
@@ -310,7 +306,7 @@ func TestLoginAVSUpdatesOnlyTheFinalResponseHost(t *testing.T) {
 		}),
 	}
 	ctx := context.Background()
-	resp, err := c.PostForm(ctx, "/login", nil, nil)
+	resp, err := c.PostForm(ctx, "/login", nil, nil, acceptAny)
 	if err != nil {
 		t.Fatal(err)
 	}
@@ -331,7 +327,7 @@ func TestLoginAVSUpdatesOnlyTheFinalResponseHost(t *testing.T) {
 
 func TestCookieHeaderOrdersLongestPathFirst(t *testing.T) {
 	const base = "https://example.test"
-	c := &Client{baseURL: base}
+	c := &Client{domains: NewDomainPool([]string{base})}
 	setTestResponseCookies(t, c, base+"/seed", []*http.Cookie{{Name: "AVS", Value: "root"}})
 	setTestResponseCookies(t, c, base+"/account/seed", []*http.Cookie{
 		{Name: "first", Value: "earlier"},
@@ -339,7 +335,7 @@ func TestCookieHeaderOrdersLongestPathFirst(t *testing.T) {
 	})
 	stub := &stubHTTPClient{}
 	c.useStubHTTPClient(stub)
-	if _, err := c.Get(context.Background(), "/account/view", nil); err != nil {
+	if _, err := c.Get(context.Background(), "/account/view", nil, acceptAny); err != nil {
 		t.Fatal(err)
 	}
 	if got := stub.lastRequest(t).header.Get("Cookie"); got != "first=earlier; AVS=account; AVS=root" {
@@ -351,8 +347,7 @@ func TestLoginAVSOverridesRootCookiesOnlyAtItsOrigin(t *testing.T) {
 	const origin = "https://api.example.test"
 	const sibling = "https://sibling.example.test"
 	const mirror = "https://mirror.example.net"
-	c := newSessionTestClient(t, origin)
-	c.SetBaseURLs([]string{origin, sibling, mirror})
+	c := newSessionTestClient(t, origin, sibling, mirror)
 	setTestResponseCookies(t, c, sibling+"/seed", []*http.Cookie{
 		{Name: "AVS", Value: "parent", Domain: "example.test"},
 	})
@@ -368,8 +363,7 @@ func TestLoginAVSOverridesRootCookiesOnlyAtItsOrigin(t *testing.T) {
 	}
 	c.SetLoginAVS(loginURL, "body")
 
-	reloaded := &Client{cookieFile: c.cookieFile}
-	reloaded.SetBaseURLs([]string{origin, sibling, mirror})
+	reloaded := &Client{cookieFile: c.cookieFile, domains: c.domains}
 	if err := reloaded.LoadCookies(); err != nil {
 		t.Fatal(err)
 	}
@@ -392,8 +386,7 @@ func TestLoginAVSReturnsToWireCookiesAfterOriginUpdates(t *testing.T) {
 	const origin = "https://api.example.test"
 	const sibling = "https://sibling.example.test"
 	const mirror = "https://mirror.example.net"
-	c := newSessionTestClient(t, origin)
-	c.SetBaseURLs([]string{origin, sibling, mirror})
+	c := newSessionTestClient(t, origin, sibling, mirror)
 	loginURL, err := url.Parse(origin + "/login")
 	if err != nil {
 		t.Fatal(err)
@@ -422,8 +415,7 @@ func TestLoginAVSReturnsToWireCookiesAfterOriginUpdates(t *testing.T) {
 	setTestResponseCookies(t, c, origin+"/clear", []*http.Cookie{
 		{Name: "AVS", MaxAge: -1, Domain: "example.test"},
 	})
-	reloaded := &Client{cookieFile: c.cookieFile}
-	reloaded.SetBaseURLs([]string{origin, sibling, mirror})
+	reloaded := &Client{cookieFile: c.cookieFile, domains: c.domains}
 	if err := reloaded.LoadCookies(); err != nil {
 		t.Fatal(err)
 	}
