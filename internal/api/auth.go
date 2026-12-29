@@ -25,14 +25,14 @@ func NewAuthAPI(c *client.Client) *AuthAPI {
 
 // Login 登录接口，如果已有有效的 cookies 则跳过登录
 func (a *AuthAPI) Login(ctx context.Context, username, password string) (*LoginData, error) {
-	if loginData, ok := a.tryUseCachedSession(ctx); ok {
+	if loginData, ok := a.tryUseCachedSession(ctx, username); ok {
 		return loginData, nil
 	}
 
 	return a.LoginWithPassword(ctx, username, password)
 }
 
-func (a *AuthAPI) tryUseCachedSession(ctx context.Context) (*LoginData, bool) {
+func (a *AuthAPI) tryUseCachedSession(ctx context.Context, account string) (*LoginData, bool) {
 	if !a.client.HasValidCookies() {
 		return nil, false
 	}
@@ -70,7 +70,7 @@ func (a *AuthAPI) tryUseCachedSession(ctx context.Context) (*LoginData, bool) {
 
 	a.avs = a.client.CookieValue(resp.RequestURL, "AVS")
 	a.userID = cachedUserID
-	logger.Info("使用已保存的登录状态成功", "uid", cachedUserID, "username", cachedUsername)
+	logger.Info("使用已保存的登录状态成功", "account", account, "uid", cachedUserID, "username", cachedUsername)
 
 	return &LoginData{
 		UID:      cachedUserID,
@@ -110,7 +110,7 @@ func (a *AuthAPI) LoginWithPassword(ctx context.Context, username, password stri
 	}
 
 	a.applyLoginSession(loginData, resp.RequestURL)
-	logger.Info("登录成功", "uid", loginData.UID, "username", loginData.Username, "user_level", loginData.Level)
+	logger.Info("登录成功", "account", username, "uid", loginData.UID, "username", loginData.Username, "user_level", loginData.Level)
 	return &loginData, nil
 }
 

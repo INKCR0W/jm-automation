@@ -34,7 +34,6 @@ func (e *Executor) Execute(ctx context.Context, account config.Account, mode Log
 	logger.Info("开始执行任务", "username", account.Username)
 
 	const maxLoginRetries = 3
-	var loginData *api.LoginData
 	var err error
 
 	authAPI := api.NewAuthAPI(e.client)
@@ -46,7 +45,7 @@ func (e *Executor) Execute(ctx context.Context, account config.Account, mode Log
 		if ctxErr := ctx.Err(); ctxErr != nil {
 			return ctxErr
 		}
-		loginData, err = login(ctx, account.Username, account.Password)
+		_, err = login(ctx, account.Username, account.Password)
 		if err == nil {
 			break
 		}
@@ -70,8 +69,6 @@ func (e *Executor) Execute(ctx context.Context, account config.Account, mode Log
 		}
 		return fmt.Errorf("登录失败（已重试%d次）: %w", maxLoginRetries, err)
 	}
-
-	logger.Info("登录成功", "username", account.Username, "uid", loginData.UID, "user_level", loginData.Level)
 
 	if err := utils.RandomDelay(ctx, 1*time.Second, 3*time.Second); err != nil {
 		return err
