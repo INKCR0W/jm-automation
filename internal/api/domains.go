@@ -170,12 +170,28 @@ func probeSetting(ctx context.Context, baseURL string) error {
 		if resp.StatusCode < 200 || resp.StatusCode >= 300 {
 			return fmt.Errorf("status=%d", resp.StatusCode)
 		}
-		if _, decryptErr := probeClient.DecryptResponse(resp, tsSec); decryptErr != nil {
+		plaintext, decryptErr := probeClient.DecryptResponse(resp, tsSec)
+		if decryptErr != nil {
 			return fmt.Errorf("解析探活响应失败: %w", decryptErr)
 		}
+		warnVersionMismatch(plaintext)
 		return nil
 	})
 	return err
+}
+
+// 版本不同暂时不影响请求，但上游随时可能停止支持旧版本，所以只提醒，不算探活失败
+func warnVersionMismatch(plaintext string) {
+	var setting struct {
+		AppVersion string `json:"jm3_version"`
+	}
+	if err := json.Unmarshal([]byte(plaintext), &setting); err != nil {
+		logger.Warn("读取上游 APP 版本失败", "error", err)
+		return
+	}
+	if setting.AppVersion != "" && setting.AppVersion != AppVersion {
+		logger.Warn("上游 APP 版本与本程序使用的不同", "upstream_version", setting.AppVersion, "app_version", AppVersion)
+	}
 }
 
 func fetchHostConfig(ctx context.Context) ([]string, error) {

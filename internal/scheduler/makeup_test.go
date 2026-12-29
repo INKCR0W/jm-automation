@@ -13,6 +13,7 @@ import (
 
 	"github.com/INKCR0W/jm-automation/internal/api"
 	"github.com/INKCR0W/jm-automation/internal/client"
+	"github.com/INKCR0W/jm-automation/internal/logtest"
 )
 
 const givenUp = "不再补跑"
@@ -154,7 +155,7 @@ func TestMakeUpSchedule(t *testing.T) {
 		},
 	} {
 		t.Run(tc.name, func(t *testing.T) {
-			readLog := captureLog(t, "info")
+			readLog := logtest.Capture(t, "info")
 			location := time.UTC
 			if tc.timezone != "" {
 				var err error
@@ -384,7 +385,7 @@ func TestStopEndsMakeUp(t *testing.T) {
 		{"during the last make-up run", "01-01 10:47", 5 * time.Minute, []string{"01-01 09:00 tester", "01-01 09:35 tester", "01-01 10:10 tester", "01-01 10:45"}},
 	} {
 		t.Run(tc.name, func(t *testing.T) {
-			readLog := captureLog(t, "error")
+			readLog := logtest.Capture(t, "error")
 			var rounds roundLog
 			domain := newShortConnectionServer(t, func(w http.ResponseWriter, r *http.Request) {
 				rounds.add(requestAccount(r))

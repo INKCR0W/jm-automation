@@ -217,6 +217,7 @@ log:
 │   ├── api/              # API 接口
 │   ├── client/           # HTTP 客户端
 │   ├── config/           # 配置管理
+│   ├── logtest/          # 供测试检查日志
 │   ├── scheduler/        # 任务调度
 │   └── task/             # 任务执行
 ├── pkg/

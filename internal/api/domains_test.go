@@ -13,6 +13,7 @@ import (
 	"sync/atomic"
 	"testing"
 
+	"github.com/INKCR0W/jm-automation/internal/logtest"
 	"github.com/INKCR0W/jm-automation/pkg/crypto"
 )
 
@@ -312,6 +313,44 @@ func TestProbeSettingParsesResponse(t *testing.T) {
 			err := probeSetting(t.Context(), srv.URL)
 			if tc.wantErr == "" && err != nil || tc.wantErr != "" && (err == nil || !strings.Contains(err.Error(), tc.wantErr)) {
 				t.Fatalf("probeSetting error = %v, want %q", err, tc.wantErr)
+			}
+		})
+	}
+}
+
+func TestProbeWarnsWhenUpstreamVersionDiffers(t *testing.T) {
+	for _, tc := range []struct {
+		name    string
+		setting string
+		want    string
+	}{
+		{name: "版本相同", setting: fmt.Sprintf(`{"jm3_version":%q}`, AppVersion)},
+		{name: "没有版本字段", setting: `{}`},
+		{name: "版本不同", setting: `{"jm3_version":"99.0.0"}`, want: fmt.Sprintf(`{"upstream_version": "99.0.0", "app_version": %q}`, AppVersion)},
+		{name: "版本字段格式改变", setting: `{"jm3_version":99}`, want: "读取上游 APP 版本失败"},
+	} {
+		t.Run(tc.name, func(t *testing.T) {
+			readLog := logtest.Capture(t, "warn")
+			srv := httptest.NewServer(http.HandlerFunc(func(w http.ResponseWriter, r *http.Request) {
+				key := crypto.MD5Hex(r.URL.Query().Get("t") + crypto.AppDataSecret)
+				if _, err := fmt.Fprintf(w, `{"code":200,"data":%q}`, encryptECB(t, []byte(tc.setting), []byte(key))); err != nil {
+					t.Errorf("write failed: %v", err)
+				}
+			}))
+			defer srv.Close()
+
+			if err := probeSetting(t.Context(), srv.URL); err != nil {
+				t.Fatalf("probeSetting error = %v, want the domain to stay usable", err)
+			}
+			got := readLog()
+			if tc.want == "" {
+				if got != "" {
+					t.Fatalf("log = %q, want none", got)
+				}
+				return
+			}
+			if strings.Count(got, "\n") != 1 || !strings.Contains(got, "\tWARN\t") || !strings.Contains(got, tc.want) {
+				t.Fatalf("log = %q, want one warning with %q", got, tc.want)
 			}
 		})
 	}

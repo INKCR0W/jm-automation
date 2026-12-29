@@ -12,7 +12,6 @@ import (
 	"net/http"
 	"net/http/httptest"
 	"os"
-	"path/filepath"
 	"runtime"
 	"slices"
 	"strings"
@@ -26,8 +25,8 @@ import (
 	"github.com/INKCR0W/jm-automation/internal/api"
 	"github.com/INKCR0W/jm-automation/internal/client"
 	"github.com/INKCR0W/jm-automation/internal/config"
+	"github.com/INKCR0W/jm-automation/internal/logtest"
 	"github.com/INKCR0W/jm-automation/pkg/crypto"
-	"github.com/INKCR0W/jm-automation/pkg/logger"
 )
 
 func TestRefreshKeepsWorkingDomainUntilNewCandidatePassesProbe(t *testing.T) {
@@ -546,14 +545,13 @@ func TestRefreshReordersDomainsForAllClients(t *testing.T) {
 
 func TestRefreshLogsDistinguishResolutionOutcomes(t *testing.T) {
 	const updated, unverified, unavailable = "候选已更新", "按远程配置增减候选", "沿用现有候选"
-	readLog := captureLog(t, "info")
+	readLog := logtest.Capture(t, "info")
 
 	s := newRefreshTestScheduler(t, "https://old.example.test")
 	remote := api.Resolution{BaseURLs: []string{"https://new.example.test"}, Remote: true}
 	degraded := api.Resolution{BaseURLs: []string{"https://builtin.example.test"}}
 	live := api.Resolution{BaseURLs: []string{"https://live.example.test"}, Remote: true, Live: true}
 	another := api.Resolution{BaseURLs: []string{"https://another.example.test", "https://live.example.test"}, Live: true}
-	var logged int
 	for _, step := range []struct {
 		name       string
 		resolution api.Resolution
@@ -568,9 +566,7 @@ func TestRefreshLogsDistinguishResolutionOutcomes(t *testing.T) {
 		{"only the order changes", api.Resolution{BaseURLs: []string{live.BaseURLs[0], another.BaseURLs[0]}, Live: true}, []string{updated}},
 	} {
 		refreshWith(s, step.resolution)
-		content := readLog()
-		output := content[logged:]
-		logged = len(content)
+		output := readLog()
 		for _, message := range []string{updated, unverified, unavailable} {
 			if strings.Contains(output, message) != slices.Contains(step.want, message) {
 				t.Errorf("%s: log = %q, want only %q", step.name, output, step.want)
@@ -604,39 +600,6 @@ func chdirToSessionDir(t *testing.T) {
 		}
 	})
 	t.Chdir(dir)
-}
-
-// captureLog 把 level 以上的日志写到临时文件，返回读取全部内容的函数
-func captureLog(t *testing.T, level string) func() string {
-	t.Helper()
-	logPath := filepath.Join(t.TempDir(), "test.log")
-	logFile, err := os.Create(logPath)
-	if err != nil {
-		t.Fatal(err)
-	}
-	stdout := os.Stdout
-	os.Stdout = logFile
-	err = logger.Init(config.LogConfig{Level: level})
-	os.Stdout = stdout
-	t.Cleanup(func() {
-		if initErr := logger.Init(config.LogConfig{Level: "error"}); initErr != nil {
-			t.Error(initErr)
-		}
-		if closeErr := logFile.Close(); closeErr != nil {
-			t.Error(closeErr)
-		}
-	})
-	if err != nil {
-		t.Fatal(err)
-	}
-	return func() string {
-		t.Helper()
-		content, err := os.ReadFile(logPath)
-		if err != nil {
-			t.Fatal(err)
-		}
-		return string(content)
-	}
 }
 
 func newRefreshTestScheduler(t *testing.T, baseURLs ...string) *Scheduler {

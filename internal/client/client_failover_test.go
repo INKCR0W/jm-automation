@@ -6,8 +6,6 @@ import (
 	"io"
 	"net/http"
 	"net/http/httptest"
-	"os"
-	"path/filepath"
 	"slices"
 	"strconv"
 	"strings"
@@ -16,8 +14,7 @@ import (
 	"testing"
 	"time"
 
-	"github.com/INKCR0W/jm-automation/internal/config"
-	"github.com/INKCR0W/jm-automation/pkg/logger"
+	"github.com/INKCR0W/jm-automation/internal/logtest"
 )
 
 const (
@@ -433,7 +430,7 @@ func TestRequestWithoutDomainsFailsUntilThePoolIsFilled(t *testing.T) {
 }
 
 func TestEveryDomainSwitchIsLoggedWithItsReason(t *testing.T) {
-	log := captureInfoLog(t)
+	log := logtest.Capture(t, "info")
 	domains := newTestDomains(t)
 	silent := domains.start("silent", dropConnection(t))
 	html := domains.start("html", respond(http.StatusOK, "text/html", "<html>blocked</html>"))
@@ -567,38 +564,4 @@ func sendTestRequest(ctx context.Context, c *Client, method, path string) error 
 
 func acceptAny(*Response) error {
 	return nil
-}
-
-// captureInfoLog 把全局日志改写到临时文件，返回读取新增内容的函数
-func captureInfoLog(t *testing.T) func() string {
-	t.Helper()
-	file, err := os.Create(filepath.Join(t.TempDir(), "client.log"))
-	if err != nil {
-		t.Fatal(err)
-	}
-	stdout := os.Stdout
-	os.Stdout = file
-	err = logger.Init(config.LogConfig{Level: "info"})
-	os.Stdout = stdout
-	t.Cleanup(func() {
-		if initErr := logger.Init(config.LogConfig{Level: "error"}); initErr != nil {
-			t.Error(initErr)
-		}
-		if closeErr := file.Close(); closeErr != nil {
-			t.Error(closeErr)
-		}
-	})
-	if err != nil {
-		t.Fatal(err)
-	}
-	var consumed int
-	return func() string {
-		content, err := os.ReadFile(file.Name())
-		if err != nil {
-			t.Fatal(err)
-		}
-		added := string(content[consumed:])
-		consumed = len(content)
-		return added
-	}
 }
