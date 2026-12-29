@@ -193,6 +193,7 @@ func TestRunOnceRecoversThroughUnverifiedRemoteDomain(t *testing.T) {
 				if err != nil {
 					t.Fatal(err)
 				}
+				s.refreshBaseURLs(t.Context())
 				if got := s.domains.Snapshot(); !slices.Equal(got, oldURLs) {
 					t.Fatalf("domains before they expired = %q, want %q", got, oldURLs)
 				}

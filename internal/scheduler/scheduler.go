@@ -29,6 +29,7 @@ type Scheduler struct {
 }
 
 // New 将账号客户端的连接绑定到 ctx，ctx 应覆盖调度器的整个生命周期
+// 它不访问网络，域名池由每轮任务开头的刷新填充
 func New(ctx context.Context, cfg *config.Config) (*Scheduler, error) {
 	// 加载时区
 	loc, err := cfg.Scheduler.GetLocation()
@@ -39,19 +40,13 @@ func New(ctx context.Context, cfg *config.Config) (*Scheduler, error) {
 	// 创建定时任务，设置时区
 	cronInstance := cron.New(cron.WithSeconds(), cron.WithLocation(loc))
 
-	domains := client.NewDomainPool(api.Resolve(ctx, cfg.Server.BaseURL).BaseURLs)
-	if err := ctx.Err(); err != nil {
-		return nil, err
-	}
-	logger.Info("API 域名候选加载完成", "base_urls", domains.Snapshot())
-
 	return &Scheduler{
 		lifetime:        ctx,
 		cron:            cronInstance,
 		location:        loc,
 		config:          cfg,
 		clientMap:       make(map[string]*client.Client),
-		domains:         domains,
+		domains:         client.NewDomainPool(nil),
 		delayGenerator:  randomDelayDuration,
 		resolveBaseURLs: api.Resolve,
 	}, nil

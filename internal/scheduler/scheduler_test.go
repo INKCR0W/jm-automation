@@ -4,6 +4,7 @@ import (
 	"context"
 	"encoding/json"
 	"errors"
+	"net/http"
 	"os"
 	"path/filepath"
 	"slices"
@@ -83,6 +84,90 @@ func TestGetOrCreateClientLoadsCookiesOfEveryCandidate(t *testing.T) {
 	if cookies[0].Name != "remember" || cookies[0].Value != "fallback-token" {
 		t.Fatalf("cookie = %s=%s, want remember=fallback-token", cookies[0].Name, cookies[0].Value)
 	}
+}
+
+func TestNewUsesConfiguredTimezoneAndFailsOnlyForInvalidConfig(t *testing.T) {
+	// 已取消的 ctx 会让任何网络访问失败
+	ctx, cancel := context.WithCancel(t.Context())
+	cancel()
+	replaceDomainSources(t, nil, nil)
+
+	s, err := New(ctx, &config.Config{
+		Server:    config.ServerConfig{BaseURL: "https://configured.example.test"},
+		Scheduler: config.SchedulerConfig{Timezone: "Asia/Shanghai"},
+	})
+	if err != nil {
+		t.Fatal(err)
+	}
+	if got := s.domains.Snapshot(); len(got) != 0 {
+		t.Fatalf("domains before the first run = %q, want none", got)
+	}
+	if location, cronLocation := s.location.String(), s.cron.Location().String(); location != "Asia/Shanghai" || cronLocation != location {
+		t.Fatalf("locations (tasks, cron) = (%q, %q), want Asia/Shanghai", location, cronLocation)
+	}
+
+	if _, err := New(t.Context(), &config.Config{Scheduler: config.SchedulerConfig{Timezone: "Nowhere/Unknown"}}); err == nil {
+		t.Fatal("New accepted an unknown timezone")
+	}
+}
+
+func TestFirstRunResolvesDomainsOnce(t *testing.T) {
+	var requests requestLog
+	domain := requests.start(t, "domain", func(w http.ResponseWriter, r *http.Request) {
+		if r.URL.Path == api.PathSetting {
+			writeSettingFixture(t, w, r)
+			return
+		}
+		serveAccount(t, w, r)
+	})
+	configJSON, err := json.Marshal(map[string][]string{"Server": {domain}})
+	if err != nil {
+		t.Fatal(err)
+	}
+	mirror := requests.start(t, "mirror", func(w http.ResponseWriter, _ *http.Request) {
+		writeDomainFixture(t, w, encryptDomainFixture(t, configJSON, api.HostConfigSecret))
+	})
+	replaceDomainSources(t, []string{mirror}, nil)
+	chdirToSessionDir(t)
+
+	synctest.Test(t, func(t *testing.T) {
+		s, err := New(t.Context(), &config.Config{
+			Server:    config.ServerConfig{Timeout: 2},
+			Accounts:  enabledAccounts("tester"),
+			Scheduler: config.SchedulerConfig{Timezone: "UTC"},
+		})
+		if err != nil {
+			t.Fatal(err)
+		}
+		if mirrors, domains := requests.count("mirror", "", ""), requests.count("domain", "", ""); mirrors != 0 || domains != 0 {
+			t.Fatalf("New sent (%d, %d) requests to (mirror, domain), want none", mirrors, domains)
+		}
+		if err := s.RunOnce(t.Context()); err != nil {
+			t.Fatal(err)
+		}
+	})
+	if mirrors, probes := requests.count("mirror", "", ""), requests.count("domain", "", api.PathSetting); mirrors != 1 || probes != 1 {
+		t.Fatalf("first run sent (%d, %d) requests to (mirror, probe), want one each", mirrors, probes)
+	}
+}
+
+func TestRunOnceFailsWhenNoDomainIsKnown(t *testing.T) {
+	replaceDomainSources(t, nil, nil)
+	chdirToSessionDir(t)
+
+	synctest.Test(t, func(t *testing.T) {
+		s, err := New(t.Context(), &config.Config{
+			Server:    config.ServerConfig{Timeout: 2},
+			Accounts:  enabledAccounts("tester"),
+			Scheduler: config.SchedulerConfig{Timezone: "UTC"},
+		})
+		if err != nil {
+			t.Fatal(err)
+		}
+		if err := s.RunOnce(t.Context()); err == nil {
+			t.Fatal("run succeeded without any API domain")
+		}
+	})
 }
 
 func TestGetRandomDelayUsesInjectedGenerator(t *testing.T) {
