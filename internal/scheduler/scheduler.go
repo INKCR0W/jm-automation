@@ -12,19 +12,19 @@ import (
 	"github.com/INKCR0W/jm-automation/internal/config"
 	"github.com/INKCR0W/jm-automation/internal/task"
 	"github.com/INKCR0W/jm-automation/pkg/logger"
-	"github.com/INKCR0W/jm-automation/pkg/utils"
-	"github.com/robfig/cron/v3"
 )
 
 type Scheduler struct {
 	lifetime        context.Context
-	cron            *cron.Cron
 	location        *time.Location
 	config          *config.Config
 	clientMap       map[string]*client.Client
 	domains         *client.DomainPool
+	now             func() time.Time
 	delayGenerator  func(maxMinutes int) time.Duration
 	resolveBaseURLs func(ctx context.Context, configuredBaseURL string) api.Resolution
+	cancelLoop      context.CancelFunc
+	loopStopped     chan struct{} // 触发循环退出后关闭
 	mu              sync.Mutex
 }
 
@@ -37,16 +37,13 @@ func New(ctx context.Context, cfg *config.Config) (*Scheduler, error) {
 		return nil, fmt.Errorf("加载时区失败: %w", err)
 	}
 
-	// 创建定时任务，设置时区
-	cronInstance := cron.New(cron.WithSeconds(), cron.WithLocation(loc))
-
 	return &Scheduler{
 		lifetime:        ctx,
-		cron:            cronInstance,
 		location:        loc,
 		config:          cfg,
 		clientMap:       make(map[string]*client.Client),
 		domains:         client.NewDomainPool(nil),
+		now:             time.Now,
 		delayGenerator:  randomDelayDuration,
 		resolveBaseURLs: api.Resolve,
 	}, nil
@@ -93,67 +90,6 @@ func (s *Scheduler) refreshBaseURLs(ctx context.Context) {
 	}
 	if after := s.domains.Snapshot(); !slices.Equal(before, after) {
 		logger.Info("API 域名候选已更新", "base_urls", after)
-	}
-}
-
-func (s *Scheduler) Start(ctx context.Context) error {
-	if err := ctx.Err(); err != nil {
-		return err
-	}
-
-	job := cron.FuncJob(func() {
-		delay := s.getRandomDelay()
-		if delay > 0 {
-			logger.Info("添加随机延迟", "delay", delay)
-		}
-		if err := utils.Wait(ctx, delay); err != nil {
-			return
-		}
-
-		taskCtx, cancel := context.WithTimeout(ctx, 10*time.Minute)
-		defer cancel()
-
-		if err := s.RunOnce(taskCtx); err != nil && ctx.Err() == nil {
-			logger.Error("定时任务执行失败", "error", err)
-		}
-	})
-	_, err := s.cron.AddJob(s.config.Scheduler.Cron, cron.SkipIfStillRunning(cron.DefaultLogger)(job))
-	if err != nil {
-		return fmt.Errorf("添加定时任务失败: %w", err)
-	}
-
-	s.cron.Start()
-	return nil
-}
-
-// getRandomDelay 获取随机延迟时间
-func (s *Scheduler) getRandomDelay() time.Duration {
-	if s.config.Scheduler.RandomDelay == nil {
-		return 0
-	}
-
-	maxMinutes := *s.config.Scheduler.RandomDelay
-	if maxMinutes <= 0 {
-		return 0
-	}
-
-	generateDelay := s.delayGenerator
-	if generateDelay == nil {
-		generateDelay = randomDelayDuration
-	}
-	return generateDelay(maxMinutes)
-}
-
-func randomDelayDuration(maxMinutes int) time.Duration {
-	// 使用 utils.RandomInt 生成真正的随机分钟数（0 到 maxMinutes 之间）
-	randomMinutes := utils.RandomInt(0, maxMinutes+1)
-	return time.Duration(randomMinutes) * time.Minute
-}
-
-// Stop 停止接收新的调度并等待当前任务退出，调用前应取消传给 New 和 Start 的 context
-func (s *Scheduler) Stop() {
-	if s.cron != nil {
-		<-s.cron.Stop().Done()
 	}
 }
 

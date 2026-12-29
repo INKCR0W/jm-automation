@@ -633,6 +633,7 @@ func newRefreshTestScheduler(t *testing.T, baseURLs ...string) *Scheduler {
 	return &Scheduler{
 		lifetime:  t.Context(),
 		location:  time.UTC,
+		now:       time.Now,
 		config:    &config.Config{Server: config.ServerConfig{Timeout: 2}},
 		clientMap: make(map[string]*client.Client),
 		domains:   client.NewDomainPool(baseURLs),

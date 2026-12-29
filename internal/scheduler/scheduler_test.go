@@ -16,7 +16,6 @@ import (
 	"github.com/INKCR0W/jm-automation/internal/client"
 	"github.com/INKCR0W/jm-automation/internal/config"
 	"github.com/INKCR0W/jm-automation/pkg/logger"
-	"github.com/robfig/cron/v3"
 )
 
 func TestGetOrCreateClientLoadsCookiesOfEveryCandidate(t *testing.T) {
@@ -102,8 +101,8 @@ func TestNewUsesConfiguredTimezoneAndFailsOnlyForInvalidConfig(t *testing.T) {
 	if got := s.domains.Snapshot(); len(got) != 0 {
 		t.Fatalf("domains before the first run = %q, want none", got)
 	}
-	if location, cronLocation := s.location.String(), s.cron.Location().String(); location != "Asia/Shanghai" || cronLocation != location {
-		t.Fatalf("locations (tasks, cron) = (%q, %q), want Asia/Shanghai", location, cronLocation)
+	if got := s.currentTime(); got.Location().String() != "Asia/Shanghai" || time.Since(got).Abs() > time.Minute {
+		t.Fatalf("current time = %v, want the actual time in Asia/Shanghai", got)
 	}
 
 	if _, err := New(t.Context(), &config.Config{Scheduler: config.SchedulerConfig{Timezone: "Nowhere/Unknown"}}); err == nil {
@@ -360,7 +359,8 @@ func TestStopCancelsScheduledDelay(t *testing.T) {
 
 		delayStarted := make(chan struct{}, 1)
 		s := &Scheduler{
-			cron: cron.New(),
+			now:      time.Now,
+			location: time.UTC,
 			config: &config.Config{Scheduler: config.SchedulerConfig{
 				Cron:        "@every 1s",
 				RandomDelay: intPtr(1),
@@ -398,8 +398,9 @@ func TestStopWaitsForActiveJob(t *testing.T) {
 		jobCanceled := make(chan error, 1)
 		jobCanFinish := make(chan struct{})
 		s := &Scheduler{
-			cron:   cron.New(),
-			config: &config.Config{Scheduler: config.SchedulerConfig{Cron: "@every 1s"}},
+			now:      time.Now,
+			location: time.UTC,
+			config:   &config.Config{Scheduler: config.SchedulerConfig{Cron: "@every 1s"}},
 			resolveBaseURLs: func(ctx context.Context, _ string) api.Resolution {
 				close(jobStarted)
 				<-ctx.Done()
@@ -442,9 +443,10 @@ func TestScheduledJobsDoNotOverlap(t *testing.T) {
 		jobStarted := make(chan struct{}, 2)
 		jobCanFinish := make(chan struct{})
 		s := &Scheduler{
-			cron:    cron.New(),
-			config:  &config.Config{Scheduler: config.SchedulerConfig{Cron: "@every 1s"}},
-			domains: client.NewDomainPool(nil),
+			now:      time.Now,
+			location: time.UTC,
+			config:   &config.Config{Scheduler: config.SchedulerConfig{Cron: "@every 1s"}},
+			domains:  client.NewDomainPool(nil),
 			resolveBaseURLs: func(context.Context, string) api.Resolution {
 				jobStarted <- struct{}{}
 				<-jobCanFinish

@@ -18,7 +18,6 @@ import (
 	"github.com/INKCR0W/jm-automation/internal/api"
 	"github.com/INKCR0W/jm-automation/internal/client"
 	"github.com/INKCR0W/jm-automation/internal/config"
-	"github.com/robfig/cron/v3"
 )
 
 func TestStopCancelsHTTP2Redial(t *testing.T) {
@@ -72,7 +71,8 @@ func TestStopCancelsHTTP2Redial(t *testing.T) {
 	defer cancel()
 	s := &Scheduler{
 		lifetime:  ctx,
-		cron:      cron.New(),
+		now:       time.Now,
+		location:  time.UTC,
 		clientMap: make(map[string]*client.Client),
 		domains:   client.NewDomainPool([]string{server.URL}),
 		config: &config.Config{
