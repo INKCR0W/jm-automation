@@ -280,7 +280,7 @@ func TestAccountSucceedsAfterAnotherAccountRestoresItsBrokenDomain(t *testing.T)
 	if err := errors.Join(unluckyErr, <-luckyResult); err != nil {
 		t.Fatal(err)
 	}
-	if _, err := NewCheckInAPI(clients[1], "unlucky", time.UTC).GetDailyList(t.Context()); err != nil {
+	if _, err := NewCheckInAPI(clients[1], "unlucky", time.UTC).GetDailyList(t.Context(), 2026); err != nil {
 		t.Fatal(err)
 	}
 	requests.assert(t, "picky /login", "picky /login", "backup /login", "picky "+PathDailyList, "backup "+PathDailyList)

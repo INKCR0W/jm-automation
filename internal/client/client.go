@@ -204,7 +204,10 @@ func (c *Client) PostForm(ctx context.Context, path string, formData map[string]
 	}, check)
 }
 
-// DecryptResponse 解密 API 响应，code 不是 200 或没有 data 时返回错误
+// ErrNoData 表示上游返回了成功的业务码，但没有 data
+var ErrNoData = errors.New("加密响应缺少 data")
+
+// DecryptResponse 解密 API 响应，code 不是 200 时返回错误，没有 data 时返回包含 ErrNoData 的错误
 func (c *Client) DecryptResponse(resp *Response, ts int64) (string, error) {
 	bodyText := strings.TrimSpace(string(resp.Body))
 	if strings.HasPrefix(bodyText, "<") {
@@ -237,7 +240,7 @@ func (c *Client) DecryptResponse(resp *Response, ts int64) (string, error) {
 		}
 	}
 	if data == "" {
-		return "", fmt.Errorf("加密响应缺少 data (status=%d, errorMsg=%q)", resp.StatusCode, message)
+		return "", fmt.Errorf("%w (status=%d, errorMsg=%q)", ErrNoData, resp.StatusCode, message)
 	}
 
 	// 解密数据

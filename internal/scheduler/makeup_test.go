@@ -308,6 +308,42 @@ func TestMakeUpLogsInWithPasswordOnly(t *testing.T) {
 	})
 }
 
+func TestAccountWithoutTasksIsMadeUp(t *testing.T) {
+	var requests requestLog
+	var rounds roundLog
+	domain := requests.start(t, "domain", func(w http.ResponseWriter, r *http.Request) {
+		// 第二次补跑前上游才加入任务
+		if rounds.add(requestAccount(r)) <= 2 && r.URL.Path == api.PathDailyList {
+			writeDomainFixture(t, w, `{"code":200,"data":null}`)
+			return
+		}
+		serveAccount(t, w, r)
+	})
+	chdirToSessionDir(t)
+
+	synctest.Test(t, func(t *testing.T) {
+		f := startTriggerTest(t, "0 0 9 * * *", func(f *triggerFixture) {
+			f.s.domains = client.NewDomainPool([]string{domain})
+			f.s.config.Accounts = enabledAccounts("tester")
+			f.duringRun = func() { rounds.begin(f.s.currentTime()) }
+		})
+		f.sleepUntil("01-01 09:50")
+		synctest.Wait()
+		if got := requests.count("domain", "tester", api.PathDailyChk); got != 0 {
+			t.Errorf("check-ins without a task = %d, want 0", got)
+		}
+		f.sleepUntil("01-01 23:00")
+		synctest.Wait()
+	})
+
+	if got, want := rounds.summary(), []string{"01-01 09:00 tester", "01-01 09:30 tester", "01-01 10:01 tester"}; !slices.Equal(got, want) {
+		t.Errorf("rounds = %q, want %q", got, want)
+	}
+	if got := requests.count("domain", "tester", api.PathDailyChk); got != 1 {
+		t.Errorf("check-ins = %d, want 1", got)
+	}
+}
+
 func TestLoginAttemptsPerRound(t *testing.T) {
 	for _, tc := range []struct {
 		name string

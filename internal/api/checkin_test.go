@@ -7,8 +7,8 @@ import (
 	"net/http"
 	"net/http/httptest"
 	"slices"
-	"strconv"
 	"strings"
+	"sync"
 	"sync/atomic"
 	"testing"
 	"testing/synctest"
@@ -125,33 +125,125 @@ func TestCheckInResultIsLogged(t *testing.T) {
 	}
 }
 
-func TestGetDailyListUsesYearOfConfiguredLocation(t *testing.T) {
-	// 真实时区的年份只在元旦前后不同，用偏移一年多的时区让差异随时可见
-	const offset = 400 * 24 * time.Hour
-	location := time.FixedZone("ahead", int(offset/time.Second))
+func TestCheckInFallsBackToTasksOfPreviousYear(t *testing.T) {
+	// 此时 UTC 还是 2000 年，东八区已经是 2001 年
+	startAt := time.Date(2000, 12, 31, 16, 30, 0, 0, time.UTC)
+	beijing := time.FixedZone("UTC+8", 8*60*60)
 
-	var gotYear string
-	srv := httptest.NewServer(http.HandlerFunc(func(w http.ResponseWriter, r *http.Request) {
-		if r.URL.Path != PathDailyList {
-			t.Errorf("收到非预期请求 %s %s", r.Method, r.URL.Path)
-		}
-		gotYear = r.PostFormValue("data")
-		ts, _, _ := strings.Cut(r.Header.Get("tokenparam"), ",")
-		data := encryptECB(t, []byte(`{"list":[{"id":"task"}]}`), []byte(crypto.MD5Hex(ts+crypto.AppDataSecret)))
-		w.Header().Set("Content-Type", "application/json")
-		_, _ = fmt.Fprintf(w, `{"code":200,"data":%q}`, data)
-	}))
-	defer srv.Close()
+	for _, tc := range []struct {
+		name         string
+		location     *time.Location
+		lists        map[string]string // 各年的任务列表，没有写的年份返回空 data
+		lastDomain   http.HandlerFunc  // 不为空时排在正常域名后面
+		want         []string          // 每个请求的路径，以及其中的年份或 daily_id
+		wantErr      []string
+		wantFallback bool
+	}{
+		{
+			name:     "current year has tasks",
+			location: beijing,
+			lists:    map[string]string{"2000": `{"list":[{"id":"december"}]}`, "2001": `{"list":[{"id":"january"},{"id":"february"}]}`},
+			want:     []string{PathDailyList + " 2001", PathDailyChk + " february"},
+		},
+		{
+			name:         "only the previous year has tasks",
+			location:     beijing,
+			lists:        map[string]string{"2000": `{"list":[{"id":"november"},{"id":"december"}]}`},
+			want:         append(slices.Repeat([]string{PathDailyList + " 2001"}, 3), PathDailyList+" 2000", PathDailyChk+" december"),
+			wantFallback: true,
+		},
+		{
+			name:         "current year has an empty list",
+			location:     beijing,
+			lists:        map[string]string{"2000": `{"list":[{"id":"november"},{"id":"december"}]}`, "2001": `{"list":[]}`},
+			want:         append(slices.Repeat([]string{PathDailyList + " 2001"}, 3), PathDailyList+" 2000", PathDailyChk+" december"),
+			wantFallback: true,
+		},
+		{
+			name:     "another domain is broken when the current year has no tasks",
+			location: beijing,
+			lists:    map[string]string{"2000": `{"list":[{"id":"december"}]}`},
+			lastDomain: func(w http.ResponseWriter, _ *http.Request) {
+				w.WriteHeader(530)
+			},
+			want:         append(slices.Repeat([]string{PathDailyList + " 2001"}, 3), PathDailyList+" 2000", PathDailyChk+" december"),
+			wantFallback: true,
+		},
+		{
+			name:     "new year has not started in the configured timezone",
+			location: time.UTC,
+			lists:    map[string]string{"2000": `{"list":[{"id":"november"},{"id":"december"}]}`},
+			want:     []string{PathDailyList + " 2000", PathDailyChk + " december"},
+		},
+		{
+			name:         "neither year has tasks",
+			location:     beijing,
+			want:         append(slices.Repeat([]string{PathDailyList + " 2001"}, 3), slices.Repeat([]string{PathDailyList + " 2000"}, 3)...),
+			wantErr:      []string{"已重试3次", "2000 年没有取到签到任务", "缺少 data"},
+			wantFallback: true,
+		},
+		{
+			name:         "list of the previous year is invalid",
+			location:     beijing,
+			lists:        map[string]string{"2000": `["not a task list"]`, "2001": `{"list":[]}`},
+			want:         append(slices.Repeat([]string{PathDailyList + " 2001"}, 3), slices.Repeat([]string{PathDailyList + " 2000"}, 3)...),
+			wantErr:      []string{"2001 年没有取到签到任务", "登录状态", "已重试3次", "解析任务列表失败"},
+			wantFallback: true,
+		},
+	} {
+		t.Run(tc.name, func(t *testing.T) {
+			readLog := logtest.Capture(t, "info")
+			var mu sync.Mutex
+			var got []string
+			record := func(r *http.Request, field string) string {
+				value := r.PostFormValue(field)
+				mu.Lock()
+				defer mu.Unlock()
+				got = append(got, r.URL.Path+" "+value)
+				return value
+			}
+			var requests requestRecorder
+			domain := requests.start(t, "domain", func(w http.ResponseWriter, r *http.Request) {
+				if r.URL.Path == PathDailyList {
+					list, ok := tc.lists[record(r, "data")]
+					if !ok {
+						writeRoutingResponse(t, w, `{"code":200,"data":null}`)
+						return
+					}
+					writeEncryptedRoutingResponse(t, w, r, list)
+					return
+				}
+				record(r, "daily_id")
+				writeEncryptedRoutingResponse(t, w, r, `{"msg":"Jcoin:10 EXP:10"}`)
+			})
 
-	c, err := client.NewEphemeral(t.Context(), client.NewDomainPool([]string{srv.URL}), time.Second)
-	if err != nil {
-		t.Fatal(err)
-	}
-	if _, err := NewCheckInAPI(c, "test-user", location).GetDailyList(t.Context()); err != nil {
-		t.Fatal(err)
-	}
-	if want := strconv.Itoa(time.Now().Add(offset).UTC().Year()); gotYear != want {
-		t.Fatalf("year = %q, want %q", gotYear, want)
+			domains := []string{domain}
+			if tc.lastDomain != nil {
+				domains = append(domains, requests.start(t, "last", tc.lastDomain))
+			}
+
+			synctest.Test(t, func(t *testing.T) {
+				time.Sleep(time.Until(startAt))
+				err := NewCheckInAPI(newRoutingTestClient(t, domains...), "test-user", tc.location).PerformCheckIn(t.Context())
+				if (err != nil) != (len(tc.wantErr) > 0) {
+					t.Fatalf("error = %v, want %q", err, tc.wantErr)
+				}
+				for _, want := range tc.wantErr {
+					if !strings.Contains(err.Error(), want) {
+						t.Errorf("error = %q, want it to mention %q", err, want)
+					}
+				}
+			})
+
+			mu.Lock()
+			defer mu.Unlock()
+			if !slices.Equal(got, tc.want) {
+				t.Errorf("requests = %q, want %q", got, tc.want)
+			}
+			if log := readLog(); strings.Contains(log, `改取上一年的	{"year": 2000}`) != tc.wantFallback {
+				t.Errorf("log = %q, want fallback logged: %t", log, tc.wantFallback)
+			}
+		})
 	}
 }
 
@@ -201,7 +293,7 @@ func TestPerformCheckInRetriesResponseWithoutData(t *testing.T) {
 
 func TestCheckInRequestsMoveOnFromInvalidResponse(t *testing.T) {
 	getList := func(ctx context.Context, a *CheckInAPI) error {
-		list, err := a.GetDailyList(ctx)
+		list, err := a.GetDailyList(ctx, 2026)
 		if err == nil && (len(list.List) != 1 || list.List[0].ID != "current-task") {
 			return fmt.Errorf("daily list = %+v, want the valid one", list)
 		}
