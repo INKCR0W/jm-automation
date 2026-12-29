@@ -102,7 +102,9 @@ delete_published() {
 publish_draft() {
   local delay_seconds
   for delay_seconds in 2 5 0; do
-    request --method PATCH "$repo/releases/$release_id" -F draft=false -f make_latest=false >/dev/null && return
+    # 不带 tag_name 时 GitHub 偶尔会发布成 untagged-<hash>，重跑也不会清理它
+    request --method PATCH "$repo/releases/$release_id" \
+      -f tag_name="$tag" -F draft=false -f make_latest=false >/dev/null && return
     # 请求报错时发布也可能已经生效
     [[ $(gh api "$repo/releases/$release_id" --jq .draft) == false ]] && return
     sleep "$delay_seconds"
