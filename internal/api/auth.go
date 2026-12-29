@@ -29,14 +29,7 @@ func (a *AuthAPI) Login(ctx context.Context, username, password string) (*LoginD
 		return loginData, nil
 	}
 
-	loginData, err := a.loginWithCredentials(ctx, username, password)
-	if err != nil {
-		return nil, err
-	}
-
-	logger.Info("登录成功", "uid", loginData.UID, "username", loginData.Username, "user_level", loginData.Level)
-
-	return loginData, nil
+	return a.LoginWithPassword(ctx, username, password)
 }
 
 func (a *AuthAPI) tryUseCachedSession(ctx context.Context) (*LoginData, bool) {
@@ -85,7 +78,9 @@ func (a *AuthAPI) tryUseCachedSession(ctx context.Context) (*LoginData, bool) {
 	}, true
 }
 
-func (a *AuthAPI) loginWithCredentials(ctx context.Context, username, password string) (*LoginData, error) {
+// LoginWithPassword 直接用密码登录，不验证已保存的登录状态
+// 旧登录状态在请求前就作废，登录失败也不恢复
+func (a *AuthAPI) LoginWithPassword(ctx context.Context, username, password string) (*LoginData, error) {
 	ts := time.Now().UnixMilli()
 
 	formData := map[string]string{
@@ -115,6 +110,7 @@ func (a *AuthAPI) loginWithCredentials(ctx context.Context, username, password s
 	}
 
 	a.applyLoginSession(loginData, resp.RequestURL)
+	logger.Info("登录成功", "uid", loginData.UID, "username", loginData.Username, "user_level", loginData.Level)
 	return &loginData, nil
 }
 

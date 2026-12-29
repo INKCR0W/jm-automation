@@ -178,7 +178,7 @@ func TestStartRejectsUnusableExpressions(t *testing.T) {
 			s.config.Scheduler.Cron = expression
 			if err := s.Start(t.Context()); err == nil {
 				s.Stop()
-				t.Fatal("Start accepted an expression that never triggers")
+				t.Fatal("Start accepted an unusable expression")
 			}
 			s.Stop()
 		})
@@ -280,21 +280,30 @@ func (f *triggerFixture) start(t *testing.T) {
 	t.Cleanup(f.s.Stop)
 }
 
+// 实际时间在用例里的写法，都用 UTC，synctest 从 2000-01-01 00:00 开始
 const fixtureTimeLayout = "01-02 15:04"
 
-// sleepUntil 等到 UTC 实际时间 target，格式为 fixtureTimeLayout，synctest 从 2000-01-01 00:00 开始
-func (f *triggerFixture) sleepUntil(target string) {
+func (f *triggerFixture) untilTime(target string) time.Duration {
 	at, err := time.Parse("2006-"+fixtureTimeLayout, "2000-"+target)
 	if err != nil {
 		panic(err)
 	}
+	return at.Sub(f.clock.now())
+}
+
+func (f *triggerFixture) sleepUntil(target string) {
 	// 等待期间时钟可能跳变
-	for remaining := at.Sub(f.clock.now()); remaining > 0; remaining = at.Sub(f.clock.now()) {
+	for remaining := f.untilTime(target); remaining > 0; remaining = f.untilTime(target) {
 		time.Sleep(remaining)
 	}
 }
 
-// runs 返回到目前为止每轮任务的开始时间，格式为 fixtureTimeLayout，时区为 UTC
+// jumpTo 让实际时间直接变成 target，定时器不受影响
+func (f *triggerFixture) jumpTo(target string) {
+	f.clock.jump(f.untilTime(target))
+}
+
+// runs 返回到目前为止每轮任务的开始时间
 func (f *triggerFixture) runs() []string {
 	synctest.Wait()
 	var runs []string

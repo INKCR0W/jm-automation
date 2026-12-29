@@ -546,26 +546,7 @@ func TestRefreshReordersDomainsForAllClients(t *testing.T) {
 
 func TestRefreshLogsDistinguishResolutionOutcomes(t *testing.T) {
 	const updated, unverified, unavailable = "候选已更新", "按远程配置增减候选", "沿用现有候选"
-	logPath := filepath.Join(t.TempDir(), "refresh.log")
-	logFile, err := os.Create(logPath)
-	if err != nil {
-		t.Fatal(err)
-	}
-	stdout := os.Stdout
-	os.Stdout = logFile
-	err = logger.Init(config.LogConfig{Level: "info"})
-	os.Stdout = stdout
-	t.Cleanup(func() {
-		if initErr := logger.Init(config.LogConfig{Level: "error"}); initErr != nil {
-			t.Error(initErr)
-		}
-		if closeErr := logFile.Close(); closeErr != nil {
-			t.Error(closeErr)
-		}
-	})
-	if err != nil {
-		t.Fatal(err)
-	}
+	readLog := captureLog(t, "info")
 
 	s := newRefreshTestScheduler(t, "https://old.example.test")
 	remote := api.Resolution{BaseURLs: []string{"https://new.example.test"}, Remote: true}
@@ -587,11 +568,8 @@ func TestRefreshLogsDistinguishResolutionOutcomes(t *testing.T) {
 		{"only the order changes", api.Resolution{BaseURLs: []string{live.BaseURLs[0], another.BaseURLs[0]}, Live: true}, []string{updated}},
 	} {
 		refreshWith(s, step.resolution)
-		content, err := os.ReadFile(logPath)
-		if err != nil {
-			t.Fatal(err)
-		}
-		output := string(content[logged:])
+		content := readLog()
+		output := content[logged:]
 		logged = len(content)
 		for _, message := range []string{updated, unverified, unavailable} {
 			if strings.Contains(output, message) != slices.Contains(step.want, message) {
@@ -626,6 +604,39 @@ func chdirToSessionDir(t *testing.T) {
 		}
 	})
 	t.Chdir(dir)
+}
+
+// captureLog 把 level 以上的日志写到临时文件，返回读取全部内容的函数
+func captureLog(t *testing.T, level string) func() string {
+	t.Helper()
+	logPath := filepath.Join(t.TempDir(), "test.log")
+	logFile, err := os.Create(logPath)
+	if err != nil {
+		t.Fatal(err)
+	}
+	stdout := os.Stdout
+	os.Stdout = logFile
+	err = logger.Init(config.LogConfig{Level: level})
+	os.Stdout = stdout
+	t.Cleanup(func() {
+		if initErr := logger.Init(config.LogConfig{Level: "error"}); initErr != nil {
+			t.Error(initErr)
+		}
+		if closeErr := logFile.Close(); closeErr != nil {
+			t.Error(closeErr)
+		}
+	})
+	if err != nil {
+		t.Fatal(err)
+	}
+	return func() string {
+		t.Helper()
+		content, err := os.ReadFile(logPath)
+		if err != nil {
+			t.Fatal(err)
+		}
+		return string(content)
+	}
 }
 
 func newRefreshTestScheduler(t *testing.T, baseURLs ...string) *Scheduler {
@@ -737,6 +748,10 @@ func enabledAccounts(usernames ...string) []config.Account {
 		accounts = append(accounts, config.Account{Username: username, Password: "password", Enabled: true})
 	}
 	return accounts
+}
+
+func disabledAccount(username string) config.Account {
+	return config.Account{Username: username, Password: "password"}
 }
 
 func respondWith(status int, body string) func(*testing.T, http.ResponseWriter) {

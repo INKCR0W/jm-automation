@@ -93,65 +93,68 @@ func (s *Scheduler) refreshBaseURLs(ctx context.Context) {
 	}
 }
 
+// RunOnce 执行一轮所有启用的账号，失败的账号不会补跑
 func (s *Scheduler) RunOnce(ctx context.Context) error {
 	if err := ctx.Err(); err != nil {
 		return err
 	}
-	s.refreshBaseURLs(ctx)
+	failed := s.runRound(ctx, s.enabledAccounts(), task.ReuseSession)
 	if err := ctx.Err(); err != nil {
 		return err
 	}
+	if len(failed) > 0 {
+		return fmt.Errorf("部分账号执行失败，错误数: %d", len(failed))
+	}
+	return nil
+}
 
-	var wg sync.WaitGroup
-	errCh := make(chan error, len(s.config.Accounts))
-
+func (s *Scheduler) enabledAccounts() []config.Account {
+	var accounts []config.Account
 	for _, account := range s.config.Accounts {
-		if ctx.Err() != nil {
-			break
-		}
 		if !account.Enabled {
 			logger.Info("账号已禁用，跳过", "username", account.Username)
 			continue
 		}
+		accounts = append(accounts, account)
+	}
+	return accounts
+}
 
-		wg.Add(1)
-		go func(acc config.Account) {
-			defer wg.Done()
-			if ctx.Err() != nil {
-				return
-			}
-
-			c, err := s.getOrCreateClient(acc.Username)
-			if err != nil {
-				logger.Error("获取客户端失败", "username", acc.Username, "error", err)
-				errCh <- err
-				return
-			}
-
-			executor := task.NewExecutor(c, s.location)
-			if err := executor.Execute(ctx, acc); err != nil {
-				logger.Error("账号任务执行失败", "username", acc.Username, "error", err)
-				errCh <- err
-			}
-		}(account)
+// runRound 刷新域名后并发执行 accounts，返回失败的账号，ctx 结束时没执行完的也算失败
+func (s *Scheduler) runRound(ctx context.Context, accounts []config.Account, mode task.LoginMode) []config.Account {
+	s.refreshBaseURLs(ctx)
+	if ctx.Err() != nil {
+		return accounts
 	}
 
+	var wg sync.WaitGroup
+	hasFailed := make([]bool, len(accounts))
+	for i, account := range accounts {
+		wg.Go(func() {
+			hasFailed[i] = s.runAccount(ctx, account, mode) != nil
+		})
+	}
 	wg.Wait()
-	close(errCh)
-	if err := ctx.Err(); err != nil {
+
+	var failed []config.Account
+	for i, account := range accounts {
+		if hasFailed[i] {
+			failed = append(failed, account)
+		}
+	}
+	return failed
+}
+
+func (s *Scheduler) runAccount(ctx context.Context, account config.Account, mode task.LoginMode) error {
+	c, err := s.getOrCreateClient(account.Username)
+	if err != nil {
+		logger.Error("获取客户端失败", "username", account.Username, "error", err)
 		return err
 	}
-
-	// 收集错误
-	var errs []error
-	for err := range errCh {
-		errs = append(errs, err)
+	if err := task.NewExecutor(c, s.location).Execute(ctx, account, mode); err != nil {
+		logger.Error("账号任务执行失败", "username", account.Username, "error", err)
+		return err
 	}
-
-	if len(errs) > 0 {
-		return fmt.Errorf("部分账号执行失败，错误数: %d", len(errs))
-	}
-
 	return nil
 }
 

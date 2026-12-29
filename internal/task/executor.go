@@ -2,6 +2,7 @@ package task
 
 import (
 	"context"
+	"errors"
 	"fmt"
 	"time"
 
@@ -10,6 +11,14 @@ import (
 	"github.com/INKCR0W/jm-automation/internal/config"
 	"github.com/INKCR0W/jm-automation/pkg/logger"
 	"github.com/INKCR0W/jm-automation/pkg/utils"
+)
+
+// LoginMode 决定任务怎么取得登录状态
+type LoginMode int
+
+const (
+	ReuseSession  LoginMode = iota // 已保存的会话仍有效时直接使用，否则用密码登录
+	PasswordLogin                  // 不验证已保存的会话，直接用密码登录
 )
 
 type Executor struct {
@@ -21,7 +30,7 @@ func NewExecutor(c *client.Client, location *time.Location) *Executor {
 	return &Executor{client: c, location: location}
 }
 
-func (e *Executor) Execute(ctx context.Context, account config.Account) error {
+func (e *Executor) Execute(ctx context.Context, account config.Account, mode LoginMode) error {
 	logger.Info("开始执行任务", "username", account.Username)
 
 	const maxLoginRetries = 3
@@ -29,16 +38,25 @@ func (e *Executor) Execute(ctx context.Context, account config.Account) error {
 	var err error
 
 	authAPI := api.NewAuthAPI(e.client)
+	login := authAPI.Login
+	if mode == PasswordLogin {
+		login = authAPI.LoginWithPassword
+	}
 	for retryCount := 1; retryCount <= maxLoginRetries; retryCount++ {
 		if ctxErr := ctx.Err(); ctxErr != nil {
 			return ctxErr
 		}
-		loginData, err = authAPI.Login(ctx, account.Username, account.Password)
+		loginData, err = login(ctx, account.Username, account.Password)
 		if err == nil {
 			break
 		}
 		if ctxErr := ctx.Err(); ctxErr != nil {
 			return ctxErr
+		}
+		// 两个域名都明确拒绝，密码错误时继续重试只会增加错误次数
+		var rejection *client.RejectionError
+		if errors.As(err, &rejection) {
+			return fmt.Errorf("登录被上游拒绝: %w", err)
 		}
 
 		logger.Error("登录失败", "retry", retryCount, "max_retries", maxLoginRetries, "error", err)

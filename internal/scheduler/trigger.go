@@ -2,9 +2,12 @@ package scheduler
 
 import (
 	"context"
+	"errors"
 	"fmt"
 	"time"
 
+	"github.com/INKCR0W/jm-automation/internal/config"
+	"github.com/INKCR0W/jm-automation/internal/task"
 	"github.com/INKCR0W/jm-automation/pkg/logger"
 	"github.com/INKCR0W/jm-automation/pkg/utils"
 	"github.com/robfig/cron/v3"
@@ -63,8 +66,13 @@ func (s *Scheduler) runLoop(ctx context.Context, schedule cron.Schedule, next ti
 			return
 		}
 
+		// 下一次触发从这里算起，不受随机延迟影响；是否还在当天则看实际开始执行的时间
 		triggeredAt := s.currentTime()
-		s.runTriggered(ctx)
+		if err := s.waitRandomDelay(ctx); err != nil {
+			return
+		}
+		startedAt := s.currentTime()
+		failed := s.runLimitedRound(ctx, s.enabledAccounts(), task.ReuseSession)
 		if ctx.Err() != nil {
 			return
 		}
@@ -75,6 +83,9 @@ func (s *Scheduler) runLoop(ctx context.Context, schedule cron.Schedule, next ti
 			return
 		}
 		logger.Info("下一次触发时间", "next", next)
+		if len(failed) > 0 {
+			s.makeUp(ctx, failed, startedAt, next)
+		}
 	}
 }
 
@@ -87,21 +98,25 @@ func nextTrigger(schedule cron.Schedule, triggeredAt, now time.Time) time.Time {
 	return schedule.Next(now)
 }
 
-func (s *Scheduler) runTriggered(ctx context.Context) {
-	if delay := s.getRandomDelay(); delay > 0 {
-		until := s.currentTime().Add(delay)
+func (s *Scheduler) waitRandomDelay(ctx context.Context) error {
+	delay := s.getRandomDelay()
+	until := s.currentTime().Add(delay)
+	if delay > 0 {
 		logger.Info("添加随机延迟", "delay", delay, "until", until)
-		if err := s.waitUntil(ctx, until); err != nil {
-			return
-		}
 	}
+	return s.waitUntil(ctx, until)
+}
 
-	taskCtx, cancel := context.WithTimeout(ctx, roundTimeout)
+// runLimitedRound 执行一轮并限制总时长，返回失败的账号，超时没执行完的也算失败
+func (s *Scheduler) runLimitedRound(ctx context.Context, accounts []config.Account, mode task.LoginMode) []config.Account {
+	roundCtx, cancel := context.WithTimeout(ctx, roundTimeout)
 	defer cancel()
 
-	if err := s.RunOnce(taskCtx); err != nil && ctx.Err() == nil {
-		logger.Error("定时任务执行失败", "error", err)
+	failed := s.runRound(roundCtx, accounts, mode)
+	if errors.Is(roundCtx.Err(), context.DeadlineExceeded) {
+		logger.Warn("本轮执行超时，没执行完的账号按失败处理", "timeout", roundTimeout)
 	}
+	return failed
 }
 
 // currentTime 返回配置时区的实际时间
