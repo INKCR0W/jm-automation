@@ -4,7 +4,7 @@ package api
 
 const (
 	// APP 版本
-	AppVersion = "2.1.15"
+	AppVersion = "2.1.17"
 
 	// 远程域名配置
 	HostConfigSecret = "diosfjckwpqpdfjkvnqQjsik"
