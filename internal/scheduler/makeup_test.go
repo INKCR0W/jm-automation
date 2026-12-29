@@ -344,6 +344,62 @@ func TestAccountWithoutTasksIsMadeUp(t *testing.T) {
 	}
 }
 
+func TestFailedCheckInIsMadeUp(t *testing.T) {
+	var requests requestLog
+	var rounds roundLog
+	domain := requests.start(t, "domain", func(w http.ResponseWriter, r *http.Request) {
+		if rounds.add(requestAccount(r)) == 1 && r.URL.Path == api.PathDailyChk {
+			writeDomainFixture(t, w, `{"code":200,"data":""}`)
+			return
+		}
+		serveAccount(t, w, r)
+	})
+	chdirToSessionDir(t)
+
+	synctest.Test(t, func(t *testing.T) {
+		f := startTriggerTest(t, "0 0 9 * * *", func(f *triggerFixture) {
+			f.s.domains = client.NewDomainPool([]string{domain})
+			f.s.config.Accounts = enabledAccounts("tester")
+			f.duringRun = func() { rounds.begin(f.s.currentTime()) }
+		})
+		f.sleepUntil("01-01 23:00")
+		synctest.Wait()
+	})
+
+	if got, want := rounds.summary(), []string{"01-01 09:00 tester", "01-01 09:30 tester"}; !slices.Equal(got, want) {
+		t.Errorf("rounds = %q, want %q", got, want)
+	}
+	// 第一轮签到三次都没有成功，补跑一次签上
+	if got := requests.count("domain", "tester", api.PathDailyChk); got != 4 {
+		t.Errorf("check-ins = %d, want 4", got)
+	}
+}
+
+func TestCheckInYearFollowsConfiguredTimezone(t *testing.T) {
+	var year atomic.Value
+	domain := newShortConnectionServer(t, func(w http.ResponseWriter, r *http.Request) {
+		if r.URL.Path == api.PathDailyList {
+			year.Store(r.PostFormValue("data"))
+		}
+		serveAccount(t, w, r)
+	}).URL
+	chdirToSessionDir(t)
+
+	synctest.Test(t, func(t *testing.T) {
+		s := newRefreshTestScheduler(t, domain)
+		s.location = time.FixedZone("UTC+9", 9*60*60)
+		s.config.Accounts = enabledAccounts("tester")
+		// 只有东九区到了 2001 年，UTC 和东八区还是 2000 年，误用本机时区也能发现
+		time.Sleep(time.Until(time.Date(2000, 12, 31, 15, 30, 0, 0, time.UTC)))
+		if err := s.RunOnce(t.Context()); err != nil {
+			t.Fatal(err)
+		}
+	})
+	if got := year.Load(); got != "2001" {
+		t.Errorf("requested year = %v, want 2001", got)
+	}
+}
+
 func TestLoginAttemptsPerRound(t *testing.T) {
 	for _, tc := range []struct {
 		name string
