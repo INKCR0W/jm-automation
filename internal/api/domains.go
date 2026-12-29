@@ -67,11 +67,6 @@ func Resolve(ctx context.Context, configuredBaseURL string) Resolution {
 	return Resolution{BaseURLs: ordered, Remote: remote, Live: live}
 }
 
-func ResolveDynamicBaseURLs(ctx context.Context) []string {
-	urls, _ := resolveDynamicBaseURLs(ctx)
-	return urls
-}
-
 // bool 表示远程配置是不是真取到了
 func resolveDynamicBaseURLs(ctx context.Context) ([]string, bool) {
 	urls, err := fetchHostConfig(ctx)

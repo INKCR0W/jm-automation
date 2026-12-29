@@ -270,16 +270,6 @@ func (c *Client) SetLoginAVS(source *url.URL, value string) {
 	c.mergeSessionCookies([]sessionCookie{entry}, time.Now())
 }
 
-// CookieValue 返回该 URL 上实际会先发送的同名 Cookie 值
-func (c *Client) CookieValue(u *url.URL, name string) string {
-	for _, cookie := range (sessionCookieJar{c}).Cookies(u) {
-		if cookie.Name == name {
-			return cookie.Value
-		}
-	}
-	return ""
-}
-
 func mirrorAVSCookie(value string) sessionCookie {
 	entry := sessionCookie{Cookie: http.Cookie{Name: "AVS", Value: value, Path: "/"}}
 	if value == "" {

@@ -315,7 +315,7 @@ func TestLoginAVSUpdatesOnlyTheFinalResponseHost(t *testing.T) {
 	}
 	c.SetLoginAVS(resp.RequestURL, "new")
 	for baseURL, want := range map[string]string{base: "AVS=parent", child: "AVS=new"} {
-		resp, err := c.doRequestRawOnce(ctx, http.MethodGet, baseURL, "/cookie", "", nil)
+		resp, err := c.doRequestOnce(ctx, http.MethodGet, baseURL, "/cookie", "", nil)
 		if err != nil {
 			t.Fatal(err)
 		}

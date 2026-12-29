@@ -13,6 +13,7 @@ import (
 	"sync/atomic"
 	"testing"
 
+	"github.com/INKCR0W/jm-automation/internal/client"
 	"github.com/INKCR0W/jm-automation/internal/logtest"
 	"github.com/INKCR0W/jm-automation/pkg/crypto"
 )
@@ -158,7 +159,7 @@ func settingServer(t *testing.T) *httptest.Server {
 		payload := encryptECB(t, []byte(`{"img_host":"https://img.example.net"}`), []byte(key))
 
 		w.Header().Set("Content-Type", "application/json")
-		if err := json.NewEncoder(w).Encode(EncryptedResponse{Code: CodeSuccess, Data: payload}); err != nil {
+		if err := json.NewEncoder(w).Encode(map[string]any{"code": client.CodeSuccess, "data": payload}); err != nil {
 			t.Errorf("encode setting response failed: %v", err)
 		}
 	}))
@@ -292,9 +293,9 @@ func TestProbeSettingParsesResponse(t *testing.T) {
 		emptyData bool
 		wantErr   string
 	}{
-		{name: "带 BOM 的成功响应", prefix: "\ufeff", code: CodeSuccess},
+		{name: "带 BOM 的成功响应", prefix: "\ufeff", code: client.CodeSuccess},
 		{name: "业务错误码", code: 403, wantErr: "403"},
-		{name: "成功响应缺少数据", code: CodeSuccess, emptyData: true, wantErr: "缺少 data"},
+		{name: "成功响应缺少数据", code: client.CodeSuccess, emptyData: true, wantErr: "缺少 data"},
 	} {
 		t.Run(tc.name, func(t *testing.T) {
 			srv := httptest.NewServer(http.HandlerFunc(func(w http.ResponseWriter, r *http.Request) {

@@ -119,9 +119,6 @@ func TestApplyLoginSessionStoresAuthState(t *testing.T) {
 	if got := authAPI.GetUserID(); got != "42" {
 		t.Fatalf("AuthAPI userID = %q, want 42", got)
 	}
-	if got := authAPI.GetAVS(); got != "avs-token" {
-		t.Fatalf("AuthAPI avs = %q, want avs-token", got)
-	}
 	if got := c.GetJWTToken(); got != "jwt-token" {
 		t.Fatalf("client JWT = %q, want jwt-token", got)
 	}

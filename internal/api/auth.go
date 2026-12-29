@@ -15,7 +15,6 @@ import (
 
 type AuthAPI struct {
 	client *client.Client
-	avs    string
 	userID string
 }
 
@@ -48,7 +47,7 @@ func (a *AuthAPI) tryUseCachedSession(ctx context.Context, account string) (*Log
 	// 尝试调用一个需要登录的轻量级接口来验证登录状态。
 	ts := time.Now().UnixMilli()
 	var rejection *client.RejectionError
-	resp, err := a.client.GetWithToken(ctx, "/favorite?page=1&folder_id=0&o=mr", ts, AppVersion, func(resp *client.Response) error {
+	_, err := a.client.GetWithToken(ctx, PathFavorite+"?page=1&folder_id=0&o=mr", ts, AppVersion, func(resp *client.Response) error {
 		_, err := a.client.DecryptResponse(resp, ts)
 		if err != nil {
 			errors.As(err, &rejection)
@@ -68,7 +67,6 @@ func (a *AuthAPI) tryUseCachedSession(ctx context.Context, account string) (*Log
 		return nil, false
 	}
 
-	a.avs = a.client.CookieValue(resp.RequestURL, "AVS")
 	a.userID = cachedUserID
 	logger.Info("使用已保存的登录状态成功", "account", account, "uid", cachedUserID, "username", cachedUsername)
 
@@ -134,10 +132,9 @@ func parseLoginResponse(plaintext, fallbackUsername string) (LoginData, error) {
 }
 
 func (a *AuthAPI) applyLoginSession(loginData LoginData, source *url.URL) {
-	a.avs = loginData.S
 	a.userID = loginData.UID
 
-	a.client.SetLoginAVS(source, a.avs)
+	a.client.SetLoginAVS(source, loginData.S)
 
 	if loginData.JWTToken != "" {
 		a.client.SetJWTToken(loginData.JWTToken)
@@ -148,8 +145,4 @@ func (a *AuthAPI) applyLoginSession(loginData LoginData, source *url.URL) {
 
 func (a *AuthAPI) GetUserID() string {
 	return a.userID
-}
-
-func (a *AuthAPI) GetAVS() string {
-	return a.avs
 }

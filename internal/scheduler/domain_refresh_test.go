@@ -805,7 +805,7 @@ func writeSettingFixture(t *testing.T, w http.ResponseWriter, r *http.Request) {
 	t.Helper()
 	ts := r.URL.Query().Get("t")
 	data := encryptDomainFixture(t, []byte(`{"img_host":"https://img.example.test"}`), ts+crypto.AppDataSecret)
-	if err := json.NewEncoder(w).Encode(api.EncryptedResponse{Code: api.CodeSuccess, Data: data}); err != nil {
+	if err := json.NewEncoder(w).Encode(map[string]any{"code": client.CodeSuccess, "data": data}); err != nil {
 		t.Errorf("write setting fixture: %v", err)
 	}
 }

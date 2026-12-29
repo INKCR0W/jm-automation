@@ -22,11 +22,8 @@ import (
 	"github.com/bogdanfinn/tls-client/profiles"
 )
 
-// 响应码
-const (
-	CodeSuccess = 200
-	CodeError   = -1
-)
+// CodeSuccess 是上游表示成功的业务码
+const CodeSuccess = 200
 
 // 上游 header 超过 8K 左右就直接返回 400 HTML，正常会话才几百字节，这里留够余量兜底
 const maxCookieHeaderBytes = 4096
@@ -56,7 +53,6 @@ type Client struct {
 	}
 
 	domains    *DomainPool
-	timeout    time.Duration
 	cookies    []sessionCookie
 	saveMu     sync.Mutex
 	sessionMu  sync.RWMutex // 保护 cookies、JWT 和用户信息等会话状态的并发访问，持有时可以读 domains
@@ -147,7 +143,6 @@ func NewEphemeral(lifetime context.Context, domains *DomainPool, timeout time.Du
 	}
 	client := &Client{
 		domains: domains,
-		timeout: timeout,
 	}
 	timeoutSeconds := int(timeout.Seconds())
 	httpClient, err := tls_client.NewHttpClient(tls_client.NewNoopLogger(),
@@ -205,7 +200,7 @@ func (c *Client) PostForm(ctx context.Context, path string, formData map[string]
 	body := values.Encode()
 
 	return c.doWithBaseURLFallback(ctx, func(baseURL string) (*Response, error) {
-		return c.doRequestRawOnce(ctx, http.MethodPost, baseURL, path, body, headers)
+		return c.doRequestOnce(ctx, http.MethodPost, baseURL, path, body, headers)
 	}, check)
 }
 
@@ -255,32 +250,13 @@ func (c *Client) DecryptResponse(resp *Response, ts int64) (string, error) {
 }
 
 func (c *Client) Get(ctx context.Context, path string, headers map[string]string, check ResponseCheck) (*Response, error) {
-	return c.doRequest(ctx, http.MethodGet, path, nil, headers, check)
+	return c.doWithBaseURLFallback(ctx, func(baseURL string) (*Response, error) {
+		return c.doRequestOnce(ctx, http.MethodGet, baseURL, path, "", headers)
+	}, check)
 }
 
-func (c *Client) Post(ctx context.Context, path string, body interface{}, headers map[string]string, check ResponseCheck) (*Response, error) {
-	return c.doRequest(ctx, http.MethodPost, path, body, headers, check)
-}
-
-func (c *Client) doRequestRawOnce(ctx context.Context, method, baseURL, path, body string, headers map[string]string) (*Response, error) {
-	return c.executeRequestOnce(ctx, requestOptions{
-		method:  method,
-		url:     baseURL + path,
-		body:    strings.NewReader(body),
-		headers: headers,
-	})
-}
-
-type requestOptions struct {
-	method             string
-	url                string
-	body               io.Reader
-	headers            map[string]string
-	defaultContentType string
-}
-
-func (c *Client) executeRequestOnce(ctx context.Context, opts requestOptions) (*Response, error) {
-	req, err := http.NewRequestWithContext(ctx, opts.method, opts.url, opts.body)
+func (c *Client) doRequestOnce(ctx context.Context, method, baseURL, path, body string, headers map[string]string) (*Response, error) {
+	req, err := http.NewRequestWithContext(ctx, method, baseURL+path, strings.NewReader(body))
 	if err != nil {
 		return nil, fmt.Errorf("创建请求失败: %w", err)
 	}
@@ -298,15 +274,12 @@ func (c *Client) executeRequestOnce(ctx context.Context, opts requestOptions) (*
 			"user-agent",
 		},
 	}
-	if opts.defaultContentType != "" {
-		req.Header.Set("Content-Type", opts.defaultContentType)
-	}
 
 	// 自定义 headers
-	for k, v := range opts.headers {
+	for k, v := range headers {
 		req.Header.Set(k, v)
 	}
-	if jwtToken := c.getJWTTokenSnapshot(); jwtToken != "" {
+	if jwtToken := c.GetJWTToken(); jwtToken != "" {
 		req.Header.Set("Authorization", "Bearer "+jwtToken)
 	}
 
@@ -338,12 +311,6 @@ func (c *Client) executeRequestOnce(ctx context.Context, opts requestOptions) (*
 		Headers:    resp.Header,
 		RequestURL: requestURL,
 	}, nil
-}
-
-func (c *Client) doRequest(ctx context.Context, method, path string, body interface{}, headers map[string]string, check ResponseCheck) (*Response, error) {
-	return c.doWithBaseURLFallback(ctx, func(baseURL string) (*Response, error) {
-		return c.doRequestOnce(ctx, method, baseURL, path, body, headers)
-	}, check)
 }
 
 // doWithBaseURLFallback 按请求开始时的顺序依次尝试，每个域名最多一次，直到响应通过 check 或两个域名明确拒绝
@@ -402,27 +369,6 @@ func (c *Client) doWithBaseURLFallback(ctx context.Context, execute func(baseURL
 	default:
 		return nil, fmt.Errorf("%v；只有 %s 明确拒绝: %v", err, rejectedURL, rejectionErr)
 	}
-}
-
-func (c *Client) doRequestOnce(ctx context.Context, method, baseURL, path string, body interface{}, headers map[string]string) (*Response, error) {
-	var bodyReader io.Reader
-	var defaultContentType string
-	if body != nil {
-		jsonData, err := json.Marshal(body)
-		if err != nil {
-			return nil, fmt.Errorf("序列化请求体失败: %w", err)
-		}
-		bodyReader = strings.NewReader(string(jsonData))
-		defaultContentType = "application/json"
-	}
-
-	return c.executeRequestOnce(ctx, requestOptions{
-		method:             method,
-		url:                baseURL + path,
-		body:               bodyReader,
-		headers:            headers,
-		defaultContentType: defaultContentType,
-	})
 }
 
 // SaveCookies 保存 cookies 到文件
@@ -646,13 +592,6 @@ func (c *Client) sessionSnapshot() sessionSnapshot {
 		username: c.username,
 		jwtToken: c.jwtToken,
 	}
-}
-
-func (c *Client) getJWTTokenSnapshot() string {
-	c.sessionMu.RLock()
-	defer c.sessionMu.RUnlock()
-
-	return c.jwtToken
 }
 
 func (c *Client) applySession(cookies []sessionCookie, userID, username, jwtToken string) {

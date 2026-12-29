@@ -315,52 +315,7 @@ func TestDecryptResponseRejectsMalformedResponses(t *testing.T) {
 	}
 }
 
-func TestDoRequestOnceBuildsJSONRequest(t *testing.T) {
-	stub := &stubHTTPClient{}
-	c := &Client{
-		domains:    NewDomainPool([]string{"https://example.test"}),
-		cookieFile: t.TempDir() + "/session.json",
-	}
-	c.useStubHTTPClient(stub)
-	c.applySession(nil, "", "", "jwt-123")
-
-	resp, err := c.doRequestOnce(
-		context.Background(),
-		http.MethodPost,
-		"https://example.test",
-		"/api/login",
-		map[string]string{"username": "tester"},
-		map[string]string{"x-client": "jm-auto"},
-	)
-	if err != nil {
-		t.Fatalf("doRequestOnce failed: %v", err)
-	}
-	if resp.StatusCode != http.StatusOK {
-		t.Fatalf("status code = %d, want %d", resp.StatusCode, http.StatusOK)
-	}
-
-	req := stub.lastRequest(t)
-	if req.method != http.MethodPost {
-		t.Fatalf("method = %q, want %q", req.method, http.MethodPost)
-	}
-	if req.url != "https://example.test/api/login" {
-		t.Fatalf("url = %q, want https://example.test/api/login", req.url)
-	}
-	if req.body != `{"username":"tester"}` {
-		t.Fatalf("body = %q, want JSON username payload", req.body)
-	}
-	if got := req.header.Get("Content-Type"); got != "application/json" {
-		t.Fatalf("content-type = %q, want application/json", got)
-	}
-	if got := req.header.Get("Authorization"); got != "Bearer jwt-123" {
-		t.Fatalf("authorization = %q, want Bearer jwt-123", got)
-	}
-	if got := req.header.Get("x-client"); got != "jm-auto" {
-		t.Fatalf("x-client = %q, want jm-auto", got)
-	}
-}
-
-func TestDoRequestRawOncePreservesRawBodyAndCookies(t *testing.T) {
+func TestDoRequestOnceSendsRequestAndStoresCookies(t *testing.T) {
 	stub := &stubHTTPClient{
 		responseHeader: http.Header{
 			"Set-Cookie": {"AVS=response-token; Path=/; Max-Age=3600; Expires=Fri, 06 Nov 1998 08:49:37 GMT"},
@@ -371,10 +326,11 @@ func TestDoRequestRawOncePreservesRawBodyAndCookies(t *testing.T) {
 		cookieFile: t.TempDir() + "/session.json",
 	}
 	c.useStubHTTPClient(stub)
+	c.applySession(nil, "", "", "jwt-123")
 	c.SetCookies([]*http.Cookie{{Name: "remember", Value: "cookie-token"}})
 
 	requestStartedAt := time.Now()
-	_, err := c.doRequestRawOnce(
+	_, err := c.doRequestOnce(
 		context.Background(),
 		http.MethodPost,
 		"https://example.test",
@@ -383,10 +339,16 @@ func TestDoRequestRawOncePreservesRawBodyAndCookies(t *testing.T) {
 		map[string]string{"Content-Type": "application/x-www-form-urlencoded"},
 	)
 	if err != nil {
-		t.Fatalf("doRequestRawOnce failed: %v", err)
+		t.Fatalf("doRequestOnce failed: %v", err)
 	}
 
 	req := stub.lastRequest(t)
+	if req.method != http.MethodPost || req.url != "https://example.test/api/checkin" {
+		t.Fatalf("request = %s %s, want POST https://example.test/api/checkin", req.method, req.url)
+	}
+	if got := req.header.Get("Authorization"); got != "Bearer jwt-123" {
+		t.Fatalf("authorization = %q, want Bearer jwt-123", got)
+	}
 	if req.body != "album_id=42&like=1" {
 		t.Fatalf("body = %q, want raw form payload", req.body)
 	}
@@ -609,7 +571,7 @@ func TestClientConcurrentCookieAccessIsRaceFree(t *testing.T) {
 			defer wg.Done()
 			<-start
 			for j := 0; j < 100; j++ {
-				if _, err := c.doRequestRawOnce(ctx, http.MethodGet, c.BaseURL(), "/ok", "", nil); err != nil {
+				if _, err := c.doRequestOnce(ctx, http.MethodGet, c.BaseURL(), "/ok", "", nil); err != nil {
 					t.Errorf("request failed: %v", err)
 					return
 				}
